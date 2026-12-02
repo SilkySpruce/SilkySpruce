@@ -5,6 +5,7 @@ import { headers } from 'next/headers';
 import { createClient } from '@supabase/supabase-js';
 import { sendOrderEmails } from './sendOrderEmail';
 import { calculateShippingFee } from '@/utils/shipping';
+import { getDiscountedPrice } from '@/utils/pricing';
 
 // 1. Create a secure Admin Client that bypasses RLS for backend operations
 const supabaseAdmin = createClient(
@@ -120,10 +121,20 @@ export async function processCheckout(payload: CheckoutPayload) {
     // -----------------------------------------------------------------
     // 2. SECURE BACKEND PRICING & COUPON CALCULATION
     // -----------------------------------------------------------------
-    const subtotal = payload.items.reduce((sum, item) => {
+    const { data: saleSetting } = await supabaseAdmin
+      .from('store_settings')
+      .select('sale_active, sale_percentage, sale_label')
+      .eq('id', 1)
+      .maybeSingle();
+
+    const verifiedItems = payload.items.map(item => {
       const dbVariant = stockData.find(v => v.id === item.id);
-      return sum + (Number(dbVariant?.price ?? item.price) * item.quantity);
-    }, 0);
+      const basePrice = Number(dbVariant?.price ?? item.price);
+      const { finalPrice } = getDiscountedPrice(basePrice, saleSetting);
+      return { ...item, price: finalPrice };
+    });
+
+    const subtotal = verifiedItems.reduce((sum, item) => sum + (item.price * item.quantity), 0);
 
     const shippingFee = payload.isPickup
       ? 0
@@ -233,7 +244,7 @@ export async function processCheckout(payload: CheckoutPayload) {
     // -----------------------------------------------------------------
     // 3. INSERT ITEMS & DEDUCT INVENTORY
     // -----------------------------------------------------------------
-    const orderItemsToInsert = payload.items.map(item => ({
+    const orderItemsToInsert = verifiedItems.map(item => ({
       order_id: orderData.id,
       product_id: item.id, 
       product_name: item.name,
@@ -245,7 +256,7 @@ export async function processCheckout(payload: CheckoutPayload) {
     const { error: itemsError } = await supabaseAdmin.from('order_items').insert(orderItemsToInsert);
     if (itemsError) throw new Error(`Failed to save items: ${itemsError?.message}`);
 
-    for (const item of payload.items) {
+    for (const item of verifiedItems) {
       const dbVariant = stockData.find(v => v.id === item.id);
       if (dbVariant) {
         await supabaseAdmin
@@ -279,7 +290,7 @@ export async function processCheckout(payload: CheckoutPayload) {
     await sendOrderEmails({
       orderId: orderNumber,
       customer: { ...payload.customer, address: finalAddress },
-      items: payload.items,
+      items: verifiedItems,
       total: totalAmount,
       shipping: shippingFee
     });

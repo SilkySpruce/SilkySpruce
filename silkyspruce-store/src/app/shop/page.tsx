@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import Image from 'next/image';
 import Link from 'next/link';
+import { getDiscountedPrice, StoreSaleConfig } from '@/utils/pricing';
 
 interface Product {
   id: string;
@@ -20,15 +21,24 @@ export default function ShopPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [activeFilter, setActiveFilter] = useState("All");
   const [loading, setLoading] = useState(true);
+  const [saleConfig, setSaleConfig] = useState<StoreSaleConfig | null>(null);
 
   useEffect(() => {
     async function loadProducts() {
-      const { data } = await supabase
-        .from('products')
-        .select('*, product_variants(price, size)')
-        .order('created_at', { ascending: false });
-      
+      const [{ data }, { data: saleData }] = await Promise.all([
+        supabase
+          .from('products')
+          .select('*, product_variants(price, size)')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('store_settings')
+          .select('sale_active, sale_percentage, sale_label')
+          .eq('id', 1)
+          .maybeSingle(),
+      ]);
+
       if (data) setProducts(data);
+      if (saleData) setSaleConfig(saleData);
       setLoading(false);
     }
     loadProducts();
@@ -96,10 +106,14 @@ export default function ShopPage() {
                   .map(v => v.price)
                   .sort((a, b) => a - b);
                 const displayPrice = sortedPrices[0];
+                const pricing = displayPrice !== undefined ? getDiscountedPrice(displayPrice, saleConfig) : null;
 
                 return (
                   <Link href={`/shop/${product.slug}`} key={product.id} className="product-card">
                     <div className="product-image-wrapper">
+                      {pricing?.isOnSale && (
+                        <span className="sale-corner-badge">{pricing.label}</span>
+                      )}
                       {product.featured_image ? (
                         <Image 
                           src={product.featured_image} 
@@ -111,13 +125,20 @@ export default function ShopPage() {
                         <div className="product-image-placeholder">No Image</div>
                       )}
                     </div>
-                    
+
                     <div className="product-info">
                       <h3 className="product-name">{product.name}</h3>
                       <div className="product-footer">
-                        <p className="product-price">
-                          {displayPrice !== undefined ? `KSh ${displayPrice.toLocaleString()}` : 'View Details'}
-                        </p>
+                        {pricing ? (
+                          <div className="price-row">
+                            {pricing.isOnSale && (
+                              <span className="original-price">KSh {pricing.originalPrice.toLocaleString()}</span>
+                            )}
+                            <span className="product-price">KSh {pricing.finalPrice.toLocaleString()}</span>
+                          </div>
+                        ) : (
+                          <p className="product-price">View Details</p>
+                        )}
                         <span className="view-options-btn">VIEW OPTIONS</span>
                       </div>
                     </div>
@@ -424,6 +445,31 @@ export default function ShopPage() {
           font-size: 0.9375rem;
           font-weight: 700;
           letter-spacing: 0.02em;
+        }
+        .sale-corner-badge {
+          position: absolute;
+          top: 0.65rem;
+          left: 0.65rem;
+          z-index: 10;
+          background-color: #D4AF37;
+          color: #111111;
+          font-size: 0.6875rem;
+          font-weight: 800;
+          letter-spacing: 0.08em;
+          padding: 0.25rem 0.55rem;
+          text-transform: uppercase;
+        }
+        .price-row {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 0.5rem;
+          flex-wrap: wrap;
+        }
+        .original-price {
+          color: #6b7280;
+          font-size: 0.8125rem;
+          text-decoration: line-through;
         }
         .view-options-btn {
           display: block;

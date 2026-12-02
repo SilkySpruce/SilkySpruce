@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useUserStore } from '@/store/userStore';
-import { Package, Truck, CheckCircle, Clock, XCircle, ChevronDown, ChevronUp } from 'lucide-react';
+import { Package, Truck, CheckCircle, Clock, XCircle, ChevronDown, ChevronUp, Tag } from 'lucide-react';
 import Link from 'next/link';
 import { useAlert } from '@/components/CustomAlert';
 
@@ -35,6 +35,11 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [expandedOrders, setExpandedOrders] = useState<string[]>([]);
   const { showAlert } = useAlert();
+  const [saleActive, setSaleActive] = useState(false);
+  const [salePercentage, setSalePercentage] = useState<number>(0);
+  const [saleLabel, setSaleLabel] = useState('');
+  const [saleLoaded, setSaleLoaded] = useState(false);
+  const [savingSale, setSavingSale] = useState(false);
   
   // PROPER HYDRATION FIX
   const [isMounted, setIsMounted] = useState(false);
@@ -49,6 +54,7 @@ export default function AdminDashboard() {
   useEffect(() => {
     if (isMounted && isAdmin) {
       fetchOrders();
+      fetchSaleSettings();
     } else if (isMounted && !isAdmin) {
       setLoading(false);
     }
@@ -65,6 +71,52 @@ export default function AdminDashboard() {
       setOrders(data);
     }
     setLoading(false);
+  };
+
+
+  const fetchSaleSettings = async () => {
+    const { data } = await supabase
+      .from('store_settings')
+      .select('sale_active, sale_percentage, sale_label')
+      .eq('id', 1)
+      .single();
+
+    if (data) {
+      setSaleActive(data.sale_active);
+      setSalePercentage(Number(data.sale_percentage));
+      setSaleLabel(data.sale_label || (Number(data.sale_percentage) > 0 ? `${data.sale_percentage}% OFF` : ''));
+    }
+    setSaleLoaded(true);
+  };
+
+  const saveSaleSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSale(true);
+    const cleanPct = Math.max(0, Math.min(100, Number(salePercentage) || 0));
+    const autoLabel = cleanPct > 0 ? `${cleanPct}% OFF` : '';
+
+    const { error } = await supabase
+      .from('store_settings')
+      .update({
+        sale_active: saleActive,
+        sale_percentage: cleanPct,
+        sale_label: saleLabel.trim() || autoLabel,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', 1);
+
+    setSavingSale(false);
+    if (!error) {
+      setSalePercentage(cleanPct);
+      await showAlert(
+        saleActive
+          ? `Storewide ${cleanPct}% discount is now LIVE across all products.`
+          : 'Storewide sale has been turned off.',
+        { title: 'Pricing Updated' }
+      );
+    } else {
+      await showAlert('Failed to update sale settings: ' + error.message, { title: 'Error' });
+    }
   };
 
   const updateOrderStatus = async (orderId: string, newStatus: string) => {
@@ -125,6 +177,55 @@ export default function AdminDashboard() {
         <h1 className="admin-title">Fulfillment Dashboard</h1>
         <p className="admin-subtitle">Manage incoming orders and update delivery statuses.</p>
       </div>
+
+      <form onSubmit={saveSaleSettings} className="sale-control-card">
+      <div className="sale-control-info">
+        <span className="sale-kicker"><Tag size={14} /> STOREWIDE PROMOTION</span>
+        <h3>Automatic Sitewide Discount</h3>
+        <p>Applies automatically to all product prices without requiring a promo code.</p>
+      </div>
+
+      <div className="sale-control-inputs">
+        <label className="sale-toggle-label">
+          <input
+            type="checkbox"
+            checked={saleActive}
+            onChange={(e) => setSaleActive(e.target.checked)}
+          />
+          <span>{saleActive ? 'Active' : 'Off'}</span>
+        </label>
+
+        <div className="sale-field">
+          <label>Discount %</label>
+          <input
+            type="number"
+            min={0}
+            max={90}
+            step={1}
+            value={salePercentage}
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              setSalePercentage(val);
+              setSaleLabel(`${val}% OFF`);
+            }}
+          />
+        </div>
+
+        <div className="sale-field">
+          <label>Badge Text</label>
+          <input
+            type="text"
+            value={saleLabel}
+            onChange={(e) => setSaleLabel(e.target.value)}
+            placeholder="10% OFF"
+          />
+        </div>
+
+        <button type="submit" disabled={savingSale} className="sale-save-btn">
+          {savingSale ? 'SAVING...' : 'SAVE'}
+        </button>
+      </div>
+    </form>
 
       {loading ? (
         <div className="loading-state">Loading secure order data...</div>
@@ -487,5 +588,97 @@ const AdminStyles = () => (
       color: #ffffff;
       font-size: 0.875rem;
     }
+    
+    .sale-control-card {
+    border: 1px solid rgba(212, 175, 55, 0.4);
+    background: #141414;
+    padding: 1.5rem 2rem;
+    margin-bottom: 3rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5rem;
+  }
+  .sale-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.7rem;
+    letter-spacing: 0.16em;
+    color: #D4AF37;
+    font-weight: 700;
+    margin-bottom: 0.35rem;
+  }
+  .sale-control-info h3 {
+    color: #ffffff;
+    font-size: 1.125rem;
+    font-weight: 700;
+    margin-bottom: 0.25rem;
+  }
+  .sale-control-info p {
+    color: #9ca3af;
+    font-size: 0.85rem;
+  }
+  .sale-control-inputs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 1rem;
+  }
+  .sale-toggle-label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: #ffffff;
+    font-weight: 600;
+    font-size: 0.875rem;
+    padding: 0.65rem 0.9rem;
+    border: 1px solid #2A2A2A;
+    background: #111111;
+    cursor: pointer;
+  }
+  .sale-toggle-label input {
+    accent-color: #D4AF37;
+    width: 1rem;
+    height: 1rem;
+  }
+  .sale-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+  .sale-field label {
+    font-size: 0.65rem;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: #9ca3af;
+    font-weight: 600;
+  }
+  .sale-field input {
+    background: #111111;
+    border: 1px solid #2A2A2A;
+    color: #ffffff;
+    padding: 0.6rem 0.75rem;
+    width: 6.5rem;
+    font-size: 0.875rem;
+  }
+  .sale-field input:focus {
+    outline: none;
+    border-color: #D4AF37;
+  }
+  .sale-save-btn {
+    background: #D4AF37;
+    color: #111111;
+    border: none;
+    padding: 0.68rem 1.4rem;
+    font-size: 0.8rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+  }
+  .sale-save-btn:hover:not(:disabled) {
+    background: #E5C158;
+  }
   `}</style>
 );

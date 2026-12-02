@@ -6,6 +6,7 @@ import { useUserStore } from '@/store/userStore';
 import { Star, ArrowRight, Sparkles } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { getDiscountedPrice, StoreSaleConfig } from '@/utils/pricing';
 
 interface Product {
   id: string;
@@ -32,16 +33,25 @@ export default function Home() {
   const [products, setProducts] = useState<Product[]>([]);
   const [activeFilter, setActiveFilter] = useState("All Products");
   const [loading, setLoading] = useState(true);
+  const [saleConfig, setSaleConfig] = useState<StoreSaleConfig | null>(null);
   const { user, isAuthenticated, loginUser } = useUserStore();
 
   useEffect(() => {
     async function loadProducts() {
-      const { data } = await supabase
-        .from('products')
-        .select('*, product_variants(price, size)')
-        .order('created_at', { ascending: false });
-      
+      const [{ data }, { data: saleData }] = await Promise.all([
+        supabase
+          .from('products')
+          .select('*, product_variants(price, size)')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('store_settings')
+          .select('sale_active, sale_percentage, sale_label')
+          .eq('id', 1)
+          .maybeSingle(),
+      ]);
+
       if (data) setProducts(data);
+      if (saleData) setSaleConfig(saleData);
       setLoading(false);
     }
     loadProducts();
@@ -220,37 +230,50 @@ export default function Home() {
           <div className="loading-state">Loading our collection...</div>
         ) : (
           <div className="product-grid">
-            {filteredProducts.slice(0, 8).map((product, index) => (
-              <Link href={`/shop/${product.slug}`} key={product.id} className="product-card">
-                <div className="product-image-wrapper">
-                  {product.featured_image && (
-                    <Image 
-                      src={product.featured_image} 
-                      alt={product.name} 
-                      fill
-                      sizes="(max-width: 768px) 100vw, (max-width: 1024px) 33vw, 25vw"
-                      priority={index < 4}
-                      className="product-image-card"
-                    />
-                  )}
+            {filteredProducts.slice(0, 8).map((product, index) => {
+              const basePrice = product.product_variants?.[0]?.price;
+              const pricing = basePrice !== undefined ? getDiscountedPrice(basePrice, saleConfig) : null;
 
-                  {/* Desktop Hover Overlay */}
-                  <div className="product-hover-overlay">
-                    <span className="view-options-btn">View Options</span>
+              return (
+                <Link href={`/shop/${product.slug}`} key={product.id} className="product-card">
+                  <div className="product-image-wrapper">
+                    {pricing?.isOnSale && (
+                      <span className="sale-corner-badge">{pricing.label}</span>
+                    )}
+                    {product.featured_image && (
+                      <Image 
+                        src={product.featured_image} 
+                        alt={product.name} 
+                        fill
+                        sizes="(max-width: 768px) 100vw, (max-width: 1024px) 33vw, 25vw"
+                        priority={index < 4}
+                        className="product-image-card"
+                      />
+                    )}
+
+                    {/* Desktop Hover Overlay */}
+                    <div className="product-hover-overlay">
+                      <span className="view-options-btn">View Options</span>
+                    </div>
                   </div>
-                </div>
 
-                <div className="product-card-meta">
-                  <h3 className="product-name">{product.name}</h3>
-                  <p className="product-price">
-                    {product.product_variants && product.product_variants[0] 
-                      ? `KSh ${product.product_variants[0].price}` 
-                      : 'View Product'}
-                  </p>
-                  <span className="mobile-view-btn">View Options</span>
-                </div>
-              </Link>
-            ))}
+                  <div className="product-card-meta">
+                    <h3 className="product-name">{product.name}</h3>
+                    {pricing ? (
+                      <div className="price-stack">
+                        {pricing.isOnSale && (
+                          <span className="original-price">KSh {pricing.originalPrice.toLocaleString()}</span>
+                        )}
+                        <span className="product-price">KSh {pricing.finalPrice.toLocaleString()}</span>
+                      </div>
+                    ) : (
+                      <p className="product-price">View Product</p>
+                    )}
+                    <span className="mobile-view-btn">View Options</span>
+                  </div>
+                </Link>
+              );
+            })}
           </div>
         )}
       </section>
@@ -714,6 +737,31 @@ export default function Home() {
           color: #D4AF37;
           font-weight: 600;
           font-size: 0.875rem;
+        }
+
+        .sale-corner-badge {
+          position: absolute;
+          top: 0.65rem;
+          left: 0.65rem;
+          z-index: 10;
+          background-color: #D4AF37;
+          color: #111111;
+          font-size: 0.6875rem;
+          font-weight: 800;
+          letter-spacing: 0.08em;
+          padding: 0.25rem 0.55rem;
+          text-transform: uppercase;
+        }
+        .price-stack {
+          display: flex;
+          align-items: center;
+          gap: 0.5rem;
+          flex-wrap: wrap;
+        }
+        .original-price {
+          color: #6b7280;
+          font-size: 0.8125rem;
+          text-decoration: line-through;
         }
         .mobile-view-btn {
           margin-top: 0.75rem;

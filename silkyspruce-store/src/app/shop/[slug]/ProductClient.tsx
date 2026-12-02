@@ -7,6 +7,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { useAlert } from '@/components/CustomAlert';
 import ShareButtons from "@/components/ShareButtons";
+import { getDiscountedPrice, StoreSaleConfig } from '@/utils/pricing';
 
 export default function ProductClient({ slug }: { slug: string }) {
   const [product, setProduct] = useState<any>(null);
@@ -15,6 +16,7 @@ export default function ProductClient({ slug }: { slug: string }) {
   const [isLoading, setIsLoading] = useState(true);
   const [quantity, setQuantity] = useState(1);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [saleConfig, setSaleConfig] = useState<StoreSaleConfig | null>(null);
   const { showAlert } = useAlert();
   // States for the Image Gallery
   const [allImages, setAllImages] = useState<string[]>([]);
@@ -36,18 +38,23 @@ export default function ProductClient({ slug }: { slug: string }) {
   useEffect(() => {
     const fetchProduct = async () => {
       setIsLoading(true);
-      const { data, error } = await supabase
-        .from('products')
-        .select(`
-          *,
-          product_variants (*)
-        `)
-        .eq('slug', slug)
-        .single(); 
+      const [{ data, error }, { data: saleData }] = await Promise.all([
+        supabase
+          .from('products')
+          .select(`*, product_variants (*)`)
+          .eq('slug', slug)
+          .single(),
+        supabase
+          .from('store_settings')
+          .select('sale_active, sale_percentage, sale_label')
+          .eq('id', 1)
+          .maybeSingle(),
+      ]);
 
       if (data) {
         setProduct(data);
-        
+        if (saleData) setSaleConfig(saleData);
+
         // 1. Parse Gallery Images Safely
         let parsedGallery: string[] = [];
         if (data.gallery_images) {
@@ -101,6 +108,7 @@ export default function ProductClient({ slug }: { slug: string }) {
     fetchProduct();
   }, [slug]);
 
+  const { finalPrice } = getDiscountedPrice(selectedVariation.price, saleConfig);
   const handleAddToCart = () => {
     if (!product || !selectedVariation) return;
 
@@ -124,7 +132,7 @@ export default function ProductClient({ slug }: { slug: string }) {
       productId: product.id,
       slug: product.slug,
       name: product.name,
-      price: selectedVariation.price,
+      price: finalPrice,
       quantity: quantity,
       size: selectedVariation.size || 'Standard',
       image: allImages[currentImageIndex] || product.featured_image || '',
@@ -239,9 +247,26 @@ export default function ProductClient({ slug }: { slug: string }) {
           
           {selectedVariation ? (
             <>
-              <p className="text-2xl text-[#D4AF37] font-bold mb-6">
-                KSh {selectedVariation.price.toLocaleString()}
-              </p>
+              {(() => {
+              const pricing = getDiscountedPrice(selectedVariation.price, saleConfig);
+              return (
+                <div className="flex items-center gap-3 flex-wrap mb-6">
+                  <span className="text-2xl text-[#D4AF37] font-bold">
+                    KSh {pricing.finalPrice.toLocaleString()}
+                  </span>
+                  {pricing.isOnSale && (
+                    <>
+                      <span className="text-lg text-gray-500 line-through">
+                        KSh {pricing.originalPrice.toLocaleString()}
+                      </span>
+                      <span className="bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] text-xs font-bold uppercase tracking-wider px-2.5 py-1">
+                        SAVE {pricing.percentage}%
+                      </span>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
               
               {/* EXPANDABLE DESCRIPTION */}
               <div className="text-gray-400 mb-8 leading-relaxed whitespace-pre-wrap">
@@ -327,7 +352,7 @@ export default function ProductClient({ slug }: { slug: string }) {
               <ShareButtons
                 title={product.name}
                 path={`/shop/${product.slug}`}
-                shareText={`Check out ${product.name} (KSh ${selectedVariation.price.toLocaleString()}) from Silky Spruce:`}
+                shareText={`Check out ${product.name} (KSh ${finalPrice.toLocaleString()}) from Silky Spruce:`}
                 label="Share Product"
               />
             </>
