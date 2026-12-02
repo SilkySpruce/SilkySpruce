@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useUserStore } from '@/store/userStore';
-import { Package, Truck, CheckCircle, Clock, XCircle, ChevronDown, ChevronUp, Tag } from 'lucide-react';
+import { Package, Truck, CheckCircle, Clock, XCircle, ChevronDown, ChevronUp, Tag, Plus, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useAlert } from '@/components/CustomAlert';
 
@@ -29,6 +29,19 @@ interface Order {
   order_items: OrderItem[];
 }
 
+interface Coupon {
+  id: string;
+  code: string;
+  discount_type: 'percentage' | 'fixed';
+  discount_value: number;
+  min_order_amount: number | null;
+  max_discount_amount: number | null;
+  usage_limit: number | null;
+  used_count: number;
+  end_time: string | null;
+  is_active: boolean;
+}
+
 export default function AdminDashboard() {
   const { user, isAuthenticated } = useUserStore();
   const [orders, setOrders] = useState<Order[]>([]);
@@ -40,6 +53,18 @@ export default function AdminDashboard() {
   const [saleLabel, setSaleLabel] = useState('');
   const [saleLoaded, setSaleLoaded] = useState(false);
   const [savingSale, setSavingSale] = useState(false);
+
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [creatingCoupon, setCreatingCoupon] = useState(false);
+  const [newCoupon, setNewCoupon] = useState({
+    code: '',
+    discount_type: 'percentage' as 'percentage' | 'fixed',
+    discount_value: 10,
+    min_order_amount: '',
+    max_discount_amount: '',
+    usage_limit: '',
+    end_time: '',
+  });
   
   // PROPER HYDRATION FIX
   const [isMounted, setIsMounted] = useState(false);
@@ -55,6 +80,7 @@ export default function AdminDashboard() {
     if (isMounted && isAdmin) {
       fetchOrders();
       fetchSaleSettings();
+      fetchCoupons();
     } else if (isMounted && !isAdmin) {
       setLoading(false);
     }
@@ -119,6 +145,74 @@ export default function AdminDashboard() {
     }
   };
 
+  const fetchCoupons = async () => {
+    const { data } = await supabase
+      .from('coupons')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (data) setCoupons(data);
+  };
+
+  const handleCreateCoupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = newCoupon.code.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleanCode) return;
+
+    setCreatingCoupon(true);
+    const { data, error } = await supabase
+      .from('coupons')
+      .insert([{
+        code: cleanCode,
+        discount_type: newCoupon.discount_type,
+        discount_value: Number(newCoupon.discount_value),
+        min_order_amount: newCoupon.min_order_amount ? Number(newCoupon.min_order_amount) : 0,
+        max_discount_amount: newCoupon.max_discount_amount ? Number(newCoupon.max_discount_amount) : null,
+        usage_limit: newCoupon.usage_limit ? Number(newCoupon.usage_limit) : null,
+        used_count: 0,
+        end_time: newCoupon.end_time ? new Date(newCoupon.end_time).toISOString() : null,
+        is_active: true,
+      }])
+      .select()
+      .single();
+
+    setCreatingCoupon(false);
+    if (!error && data) {
+      setCoupons([data, ...coupons]);
+      setNewCoupon({
+        code: '',
+        discount_type: 'percentage',
+        discount_value: 10,
+        min_order_amount: '',
+        max_discount_amount: '',
+        usage_limit: '',
+        end_time: '',
+      });
+      await showAlert(`Promo code ${cleanCode} is now active.`, { title: 'Coupon Created' });
+    } else {
+      await showAlert('Failed to create coupon: ' + (error?.message || 'Duplicate code'), { title: 'Error' });
+    }
+  };
+
+  const toggleCouponStatus = async (coupon: Coupon) => {
+    const { error } = await supabase
+      .from('coupons')
+      .update({ is_active: !coupon.is_active })
+      .eq('id', coupon.id);
+
+    if (!error) {
+      setCoupons(coupons.map(c => c.id === coupon.id ? { ...c, is_active: !c.is_active } : c));
+    }
+  };
+
+  const deleteCoupon = async (id: string, code: string) => {
+    if (!window.confirm(`Delete promo code ${code}?`)) return;
+    const { error } = await supabase.from('coupons').delete().eq('id', id);
+    if (!error) {
+      setCoupons(coupons.filter(c => c.id !== id));
+    }
+  };
+
   const updateOrderStatus = async (orderId: string, newStatus: string) => {
     const { error } = await supabase
       .from('orders')
@@ -179,53 +273,194 @@ export default function AdminDashboard() {
       </div>
 
       <form onSubmit={saveSaleSettings} className="sale-control-card">
-      <div className="sale-control-info">
-        <span className="sale-kicker"><Tag size={14} /> STOREWIDE PROMOTION</span>
-        <h3>Automatic Sitewide Discount</h3>
-        <p>Applies automatically to all product prices without requiring a promo code.</p>
-      </div>
-
-      <div className="sale-control-inputs">
-        <label className="sale-toggle-label">
-          <input
-            type="checkbox"
-            checked={saleActive}
-            onChange={(e) => setSaleActive(e.target.checked)}
-          />
-          <span>{saleActive ? 'Active' : 'Off'}</span>
-        </label>
-
-        <div className="sale-field">
-          <label>Discount %</label>
-          <input
-            type="number"
-            min={0}
-            max={90}
-            step={1}
-            value={salePercentage}
-            onChange={(e) => {
-              const val = Number(e.target.value);
-              setSalePercentage(val);
-              setSaleLabel(`${val}% OFF`);
-            }}
-          />
+        <div className="sale-control-info">
+          <span className="sale-kicker"><Tag size={14} /> STOREWIDE PROMOTION</span>
+          <h3>Automatic Sitewide Discount</h3>
+          <p>Applies automatically to all product prices without requiring a promo code.</p>
         </div>
 
-        <div className="sale-field">
-          <label>Badge Text</label>
-          <input
-            type="text"
-            value={saleLabel}
-            onChange={(e) => setSaleLabel(e.target.value)}
-            placeholder="10% OFF"
-          />
+        <div className="sale-control-inputs">
+          <label className="sale-toggle-label">
+            <input
+              type="checkbox"
+              checked={saleActive}
+              onChange={(e) => setSaleActive(e.target.checked)}
+            />
+            <span>{saleActive ? 'Active' : 'Off'}</span>
+          </label>
+
+          <div className="sale-field">
+            <label>Discount %</label>
+            <input
+              type="number"
+              min={0}
+              max={90}
+              step={1}
+              value={salePercentage}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setSalePercentage(val);
+                setSaleLabel(`${val}% OFF`);
+              }}
+            />
+          </div>
+
+          <div className="sale-field">
+            <label>Badge Text</label>
+            <input
+              type="text"
+              value={saleLabel}
+              onChange={(e) => setSaleLabel(e.target.value)}
+              placeholder="10% OFF"
+            />
+          </div>
+
+          <button type="submit" disabled={savingSale} className="sale-save-btn">
+            {savingSale ? 'SAVING...' : 'SAVE'}
+          </button>
+        </div>
+      </form>
+
+      <div className="coupon-manager-card">
+        <div className="sale-control-info" style={{ marginBottom: '1.25rem' }}>
+          <span className="sale-kicker"><Tag size={14} /> PROMO CODES</span>
+          <h3>Coupon Creator &amp; Manager</h3>
+          <p>Create discount codes for influencers, VIPs, or campaigns and track redemptions.</p>
         </div>
 
-        <button type="submit" disabled={savingSale} className="sale-save-btn">
-          {savingSale ? 'SAVING...' : 'SAVE'}
-        </button>
+        <form onSubmit={handleCreateCoupon} className="coupon-create-grid">
+          <div className="sale-field">
+            <label>Code</label>
+            <input
+              type="text"
+              required
+              placeholder="WELCOME15"
+              value={newCoupon.code}
+              onChange={(e) => setNewCoupon({ ...newCoupon, code: e.target.value.toUpperCase() })}
+              style={{ width: '9.5rem' }}
+            />
+          </div>
+
+          <div className="sale-field">
+            <label>Type</label>
+            <select
+              value={newCoupon.discount_type}
+              onChange={(e) => setNewCoupon({ ...newCoupon, discount_type: e.target.value as 'percentage' | 'fixed' })}
+              className="coupon-select"
+            >
+              <option value="percentage">% Off</option>
+              <option value="fixed">KSh Off</option>
+            </select>
+          </div>
+
+          <div className="sale-field">
+            <label>Value</label>
+            <input
+              type="number"
+              required
+              min={1}
+              value={newCoupon.discount_value}
+              onChange={(e) => setNewCoupon({ ...newCoupon, discount_value: Number(e.target.value) })}
+              style={{ width: '5.5rem' }}
+            />
+          </div>
+
+          <div className="sale-field">
+            <label>Min Spend (KSh)</label>
+            <input
+              type="number"
+              min={0}
+              placeholder="Optional"
+              value={newCoupon.min_order_amount}
+              onChange={(e) => setNewCoupon({ ...newCoupon, min_order_amount: e.target.value })}
+              style={{ width: '7.5rem' }}
+            />
+          </div>
+
+          <div className="sale-field">
+            <label>Max Cap (KSh)</label>
+            <input
+              type="number"
+              min={0}
+              placeholder="Optional"
+              value={newCoupon.max_discount_amount}
+              onChange={(e) => setNewCoupon({ ...newCoupon, max_discount_amount: e.target.value })}
+              style={{ width: '7.5rem' }}
+            />
+          </div>
+
+          <div className="sale-field">
+            <label>Usage Limit</label>
+            <input
+              type="number"
+              min={1}
+              placeholder="Unlimited"
+              value={newCoupon.usage_limit}
+              onChange={(e) => setNewCoupon({ ...newCoupon, usage_limit: e.target.value })}
+              style={{ width: '6.5rem' }}
+            />
+          </div>
+
+          <div className="sale-field">
+            <label>Expires (Optional)</label>
+            <input
+              type="date"
+              value={newCoupon.end_time}
+              onChange={(e) => setNewCoupon({ ...newCoupon, end_time: e.target.value })}
+              style={{ width: '9.5rem' }}
+            />
+          </div>
+
+          <button type="submit" disabled={creatingCoupon} className="sale-save-btn inline-flex items-center gap-1.5">
+            <Plus size={15} /> {creatingCoupon ? 'ADDING...' : 'CREATE'}
+          </button>
+        </form>
+
+        {coupons.length > 0 && (
+          <div className="coupon-list">
+            {coupons.map((c) => (
+              <div key={c.id} className="coupon-row">
+                <div className="coupon-row-main">
+                  <span className="coupon-code-pill">{c.code}</span>
+                  <span className="coupon-value-text">
+                    {c.discount_type === 'percentage' ? `${c.discount_value}% OFF` : `KSh ${c.discount_value} OFF`}
+                  </span>
+                  {Number(c.min_order_amount) > 0 && (
+                    <span className="coupon-meta">Min: KSh {Number(c.min_order_amount).toLocaleString()}</span>
+                  )}
+                  {c.max_discount_amount && (
+                    <span className="coupon-meta">Max cap: KSh {Number(c.max_discount_amount).toLocaleString()}</span>
+                  )}
+                  <span className="coupon-meta">
+                    Used: {c.used_count}{c.usage_limit ? ` / ${c.usage_limit}` : ''}
+                  </span>
+                  {c.end_time && (
+                    <span className="coupon-meta">Exp: {new Date(c.end_time).toLocaleDateString()}</span>
+                  )}
+                </div>
+
+                <div className="coupon-row-actions">
+                  <button
+                    type="button"
+                    onClick={() => toggleCouponStatus(c)}
+                    className={`coupon-status-btn ${c.is_active ? 'active' : 'paused'}`}
+                  >
+                    {c.is_active ? 'Active' : 'Paused'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteCoupon(c.id, c.code)}
+                    className="coupon-delete-btn"
+                    aria-label="Delete coupon"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
-    </form>
 
       {loading ? (
         <div className="loading-state">Loading secure order data...</div>
@@ -679,6 +914,107 @@ const AdminStyles = () => (
   }
   .sale-save-btn:hover:not(:disabled) {
     background: #E5C158;
+  }
+    .coupon-manager-card {
+    border: 1px solid #2A2A2A;
+    background: #141414;
+    padding: 1.5rem 2rem;
+    margin-bottom: 3rem;
+  }
+  .coupon-create-grid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.85rem;
+    padding-bottom: 1.5rem;
+    border-bottom: 1px solid #2A2A2A;
+  }
+  .coupon-select {
+    background: #111111;
+    border: 1px solid #2A2A2A;
+    color: #ffffff;
+    padding: 0.6rem 0.65rem;
+    font-size: 0.875rem;
+    height: 2.55rem;
+  }
+  .coupon-select:focus {
+    outline: none;
+    border-color: #D4AF37;
+  }
+  .coupon-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    margin-top: 1.25rem;
+  }
+  .coupon-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.85rem 1rem;
+    background: #111111;
+    border: 1px solid #2A2A2A;
+  }
+  .coupon-row-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.85rem;
+  }
+  .coupon-code-pill {
+    font-family: monospace;
+    font-weight: 700;
+    font-size: 0.875rem;
+    letter-spacing: 0.08em;
+    color: #D4AF37;
+    background: rgba(212, 175, 55, 0.12);
+    border: 1px solid rgba(212, 175, 55, 0.35);
+    padding: 0.25rem 0.6rem;
+  }
+  .coupon-value-text {
+    font-weight: 700;
+    color: #ffffff;
+    font-size: 0.875rem;
+  }
+  .coupon-meta {
+    font-size: 0.75rem;
+    color: #9ca3af;
+  }
+  .coupon-row-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .coupon-status-btn {
+    padding: 0.35rem 0.75rem;
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    border: 1px solid;
+    cursor: pointer;
+  }
+  .coupon-status-btn.active {
+    color: #22c55e;
+    border-color: rgba(34, 197, 94, 0.4);
+    background: rgba(34, 197, 94, 0.1);
+  }
+  .coupon-status-btn.paused {
+    color: #9ca3af;
+    border-color: #2A2A2A;
+    background: transparent;
+  }
+  .coupon-delete-btn {
+    background: transparent;
+    border: none;
+    color: #6b7280;
+    cursor: pointer;
+    padding: 0.25rem;
+  }
+  .coupon-delete-btn:hover {
+    color: #ef4444;
   }
   `}</style>
 );
