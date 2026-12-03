@@ -108,7 +108,8 @@ export default function ProductClient({ slug }: { slug: string }) {
     fetchProduct();
   }, [slug]);
 
-  const { finalPrice } = getDiscountedPrice(selectedVariation.price, saleConfig);
+
+  const { finalPrice } = getDiscountedPrice(selectedVariation?.price ?? 0, saleConfig);
   const handleAddToCart = () => {
     if (!product || !selectedVariation) return;
 
