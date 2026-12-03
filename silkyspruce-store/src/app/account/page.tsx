@@ -269,7 +269,7 @@ function AccountPageContent() {
         .from('profiles')
         .select('loyalty_points')
         .eq('id', sessionUser.id)
-        .single();
+        .maybeSingle();
 
       const phoneNumber = sessionUser.user_metadata?.phone || '';
       const fullName = sessionUser.user_metadata?.full_name || '';
