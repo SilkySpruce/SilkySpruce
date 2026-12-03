@@ -56,7 +56,7 @@ export async function cancelOrder({ orderNumber, userId, reason, isAdmin = false
         .from('profiles')
         .select('loyalty_points, cancellation_count')
         .eq('id', order.user_id)
-        .single();
+        .maybeSingle();
 
       const currentPoints = profile?.loyalty_points || 0;
       const currentCancellations = profile?.cancellation_count || 0;
