@@ -36,12 +36,11 @@ export default function CartPage() {
   const [deliveryMethod, setDeliveryMethod] = useState<'saved' | 'new' | 'pickup'>('new');
   const [savedAddress, setSavedAddress] = useState<string | null>(null);
   const [savedCoords, setSavedCoords] = useState<{lat: number, lng: number} | null>(null);
+  const [savedCity, setSavedCity] = useState<string>("");
   
   const [isFetchingAddress, setIsFetchingAddress] = useState(false);
   const [shippingFee, setShippingFee] = useState(300);
   const autoCompleteRef = useRef<HTMLInputElement>(null);
-  const [isGoogleLoaded, setIsGoogleLoaded] = useState(false);
-  const { showAlert } = useAlert();
 
   const [shippingDetails, setShippingDetails] = useState({
     country: "Kenya",
@@ -51,6 +50,12 @@ export default function CartPage() {
     lat: null as number | null,
     lng: null as number | null
   });
+
+  const shippingDetailsRef = useRef(shippingDetails);
+  shippingDetailsRef.current = shippingDetails;
+  const [isGoogleLoaded, setIsGoogleLoaded] = useState(false);
+  const { showAlert } = useAlert();
+
 
   const [isMounted, setIsMounted] = useState(false);
   
@@ -80,8 +85,17 @@ export default function CartPage() {
           setSavedCoords({ lat: data.latitude, lng: data.longitude });
           setDeliveryMethod('saved');
 
+          const fullSaved = `${data.street_address || data.address_line_1}, ${data.city}`;
+          setSavedAddress(fullSaved);
+          setSavedCity(data.city || "");
+          setSavedCoords({ lat: data.latitude, lng: data.longitude });
+          setDeliveryMethod('saved');
+
           if (data.latitude && data.longitude) {
-            setShippingFee(calculateShippingFee(data.latitude, data.longitude));
+            setShippingFee(calculateShippingFee(data.latitude, data.longitude, {
+              town: data.city,
+              address: fullSaved,
+            }));
           }
         }
         setIsFetchingAddress(false);
@@ -119,7 +133,10 @@ export default function CartPage() {
           lng: lng
         }));
 
-        setShippingFee(calculateShippingFee(lat, lng));
+        setShippingFee(calculateShippingFee(lat, lng, {
+          town: shippingDetailsRef.current.city,
+          address: cleanAddress,
+        }));
       }
     });
 
@@ -510,7 +527,10 @@ export default function CartPage() {
                         onChange={() => {
                           setDeliveryMethod('saved');
                           if (savedCoords?.lat && savedCoords?.lng) {
-                            setShippingFee(calculateShippingFee(savedCoords.lat, savedCoords.lng));
+                            setShippingFee(calculateShippingFee(savedCoords.lat, savedCoords.lng, {
+                              town: savedCity,
+                              address: savedAddress,
+                            }));
                           }
                         }}
                         className="shipping-radio-input"
@@ -530,7 +550,10 @@ export default function CartPage() {
                       onChange={() => {
                         setDeliveryMethod('new');
                         if (shippingDetails.lat && shippingDetails.lng) {
-                          setShippingFee(calculateShippingFee(shippingDetails.lat, shippingDetails.lng));
+                          setShippingFee(calculateShippingFee(shippingDetails.lat, shippingDetails.lng, {
+                            town: shippingDetails.city,
+                            address: shippingDetails.street,
+                          }));
                         } else {
                           setShippingFee(300);
                         }
@@ -547,7 +570,16 @@ export default function CartPage() {
                           <label className="shipping-label">Country</label>
                           <select 
                             value={shippingDetails.country} 
-                            onChange={(e) => setShippingDetails({...shippingDetails, country: e.target.value})} 
+                            onChange={(e) => {
+                              const newCity = e.target.value;
+                              setShippingDetails({ ...shippingDetails, city: newCity });
+                              if (shippingDetails.lat && shippingDetails.lng) {
+                                setShippingFee(calculateShippingFee(shippingDetails.lat, shippingDetails.lng, {
+                                  town: newCity,
+                                  address: shippingDetails.street,
+                                }));
+                              }
+                            }}
                             className="shipping-input shipping-input-bg"
                           >
                             <option value="Kenya">Kenya</option>
