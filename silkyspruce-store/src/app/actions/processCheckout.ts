@@ -42,10 +42,17 @@ interface CheckoutPayload {
 export async function processCheckout(payload: CheckoutPayload) {
   const headersList = await headers();
   const ip = headersList.get('x-forwarded-for') ?? headersList.get('x-real-ip') ?? '127.0.0.1';
-  
+
   const { success } = await strictRatelimit.limit(`strict_${ip}`);
   if (!success) {
     return { success: false, error: 'Too many requests. Please try again in a minute.' };
+  }
+
+  // Enforce valid customer phone number before processing order
+  const cleanPhone = (payload.customer.phone || "").trim();
+  const phoneDigits = cleanPhone.replace(/\D/g, "");
+  if (!cleanPhone || cleanPhone === "+254700000000" || phoneDigits.length < 9) {
+    return { success: false, error: 'Please provide a valid phone number before completing your order.' };
   }
 
   try {
@@ -68,7 +75,7 @@ export async function processCheckout(payload: CheckoutPayload) {
           .insert([{
             user_id: payload.userId,
             recipient_name: `${payload.customer.firstName} ${payload.customer.lastName}`,
-            phone: payload.customer.phone,
+            phone: cleanPhone,
             street_address: payload.customer.address,
             city: payload.customer.city || "Unknown",
             latitude: payload.customer.latitude,
@@ -82,7 +89,7 @@ export async function processCheckout(payload: CheckoutPayload) {
           .select('address')
           .eq('id', payload.userId)
           .single();
-          
+
         if (profile?.address) {
           finalAddress = profile.address;
         }
@@ -93,7 +100,7 @@ export async function processCheckout(payload: CheckoutPayload) {
     // 1. INVENTORY VERIFICATION
     // -----------------------------------------------------------------
     const variantIds = payload.items.map(item => item.id);
-    
+
     const { data: stockData, error: stockError } = await supabaseAdmin
       .from('product_variants')
       .select('id, stock_quantity, price')
@@ -105,15 +112,15 @@ export async function processCheckout(payload: CheckoutPayload) {
 
     for (const cartItem of payload.items) {
       const dbVariant = stockData.find(v => v.id === cartItem.id);
-      
+
       if (!dbVariant) {
         return { success: false, error: `${cartItem.name} (${cartItem.size}) is no longer available.` };
       }
-      
+
       if (dbVariant.stock_quantity < cartItem.quantity) {
-        return { 
-          success: false, 
-          error: `We only have ${dbVariant.stock_quantity} left in stock for ${cartItem.name} (${cartItem.size}). Please reduce the quantity.` 
+        return {
+          success: false,
+          error: `We only have ${dbVariant.stock_quantity} left in stock for ${cartItem.name} (${cartItem.size}). Please reduce the quantity.`
         };
       }
     }
@@ -160,10 +167,10 @@ export async function processCheckout(payload: CheckoutPayload) {
         .maybeSingle();
 
       const now = new Date();
-      const isDateValid = 
+      const isDateValid =
         (!coupon?.start_time || new Date(coupon.start_time) <= now) &&
         (!coupon?.end_time || new Date(coupon.end_time) >= now);
-      const isUsageValid = 
+      const isUsageValid =
         coupon?.usage_limit === null || coupon.used_count < coupon.usage_limit;
 
       if (
@@ -221,8 +228,8 @@ export async function processCheckout(payload: CheckoutPayload) {
         user_id: payload.userId || null,
         customer_name: `${payload.customer.firstName} ${payload.customer.lastName}`,
         customer_email: payload.customer.email,
-        customer_phone: payload.customer.phone,
-        shipping_address: finalAddress, 
+        customer_phone: cleanPhone,
+        shipping_address: finalAddress,
         subtotal: subtotal,
         shipping_fee: shippingFee,
         coupon_code: appliedCouponRecord ? appliedCouponRecord.code : null,
@@ -250,7 +257,7 @@ export async function processCheckout(payload: CheckoutPayload) {
     // -----------------------------------------------------------------
     const orderItemsToInsert = verifiedItems.map(item => ({
       order_id: orderData.id,
-      product_id: item.id, 
+      product_id: item.id,
       product_name: item.name,
       size: item.size,
       quantity: item.quantity,
@@ -279,21 +286,21 @@ export async function processCheckout(payload: CheckoutPayload) {
         .select('loyalty_points')
         .eq('id', payload.userId)
         .maybeSingle();
-        
+
       const currentPoints = profile?.loyalty_points || 0;
       const newBalance = currentPoints - pointsToUse + pointsEarned;
 
       await supabaseAdmin
         .from('profiles')
-        .upsert({ 
-          id: payload.userId, 
-          loyalty_points: newBalance 
+        .upsert({
+          id: payload.userId,
+          loyalty_points: newBalance
         }, { onConflict: 'id' });
     }
 
     await sendOrderEmails({
       orderId: orderNumber,
-      customer: { ...payload.customer, address: finalAddress },
+      customer: { ...payload.customer, phone: cleanPhone, address: finalAddress },
       items: verifiedItems,
       total: totalAmount,
       shipping: shippingFee

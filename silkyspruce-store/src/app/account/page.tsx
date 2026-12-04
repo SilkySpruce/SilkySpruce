@@ -63,6 +63,8 @@ function AccountPageContent() {
     streetAddress: '',
     apartment: '',
     city: '',
+    latitude: null as number | null,
+    longitude: null as number | null,
     isDefault: false
   });
 
@@ -72,6 +74,13 @@ function AccountPageContent() {
     if (points >= 500) return "Blossom";
     return "Seedling";
   };
+
+  // Detect if Google Maps Places script was already loaded by another route (e.g. /cart)
+  useEffect(() => {
+    if ((window as any).google?.maps?.places) {
+      setIsGoogleLoaded(true);
+    }
+  }, []);
 
   // Handle remembered credentials
   useEffect(() => {
@@ -110,25 +119,56 @@ function AccountPageContent() {
       return;
     }
 
-    const autocomplete = new googleMaps.places.Autocomplete(autoCompleteRef.current, {
+    const inputEl = autoCompleteRef.current;
+    const autocomplete = new googleMaps.places.Autocomplete(inputEl, {
       componentRestrictions: { country: ["ke", "ug", "tz"] },
-      fields: ["formatted_address", "name"],
+      fields: ["formatted_address", "geometry", "name", "address_components"],
     });
 
     const listener = autocomplete.addListener("place_changed", () => {
       const place = autocomplete.getPlace();
-      const formattedAddress = place.formatted_address || place.name;
-      const cleanAddress = formattedAddress ? formattedAddress.replace(', Kenya', '').replace(', Uganda', '') : '';
+      const formattedAddress = place.formatted_address || "";
+      const placeName = place.name || "";
+
+      const combinedRaw =
+        placeName && !formattedAddress.toLowerCase().includes(placeName.toLowerCase())
+          ? `${placeName}, ${formattedAddress}`
+          : formattedAddress || placeName;
+
+      let cleanAddress = combinedRaw ? combinedRaw.replace(/, Kenya$/i, "").replace(/, Uganda$/i, "").trim() : "";
+
+      const usefulTypes = new Set([
+        "sublocality",
+        "sublocality_level_1",
+        "sublocality_level_2",
+        "neighborhood",
+        "route",
+        "locality",
+      ]);
+      const extraZoneParts = (place.address_components || [])
+        .filter((c: any) => Array.isArray(c.types) && c.types.some((t: string) => usefulTypes.has(t)))
+        .map((c: any) => c.long_name)
+        .filter((name: string) => name && !cleanAddress.toLowerCase().includes(name.toLowerCase()));
+
+      if (extraZoneParts.length > 0 && cleanAddress) {
+        cleanAddress = `${cleanAddress} (${extraZoneParts.join(", ")})`;
+      }
+
+      const lat = place.geometry?.location ? place.geometry.location.lat() : null;
+      const lng = place.geometry?.location ? place.geometry.location.lng() : null;
 
       setNewAddress(prev => ({
         ...prev,
         streetAddress: cleanAddress,
+        latitude: lat,
+        longitude: lng,
       }));
     });
 
     return () => {
-      if (googleMaps) {
+      if (googleMaps?.event) {
         googleMaps.event.removeListener(listener);
+        googleMaps.event.clearInstanceListeners(inputEl);
       }
     };
   }, [isGoogleLoaded, showAddressForm]);
@@ -140,7 +180,7 @@ function AccountPageContent() {
         redirectTo: `${window.location.origin}/`,
       },
     });
-    
+
     if (error) {
       setAuthError(error.message);
     }
@@ -164,9 +204,9 @@ function AccountPageContent() {
             }
           }
         });
-        
+
         if (error) throw error;
-        
+
         if (data.user?.identities?.length === 0) {
           setAuthError('This email is already registered. Please sign in.');
         } else {
@@ -178,7 +218,7 @@ function AccountPageContent() {
           email,
           password,
         });
-        
+
         if (error) throw error;
 
         if (rememberMe) {
@@ -207,14 +247,14 @@ function AccountPageContent() {
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     const newFullName = `${editFirstName} ${editLastName}`.trim();
-    
+
     const { error } = await supabase.auth.updateUser({
-      data: { 
+      data: {
         full_name: newFullName,
-        phone: editPhone 
+        phone: editPhone
       }
     });
-    
+
     if (error) {
       await showAlert("Failed to update profile: " + error.message, { title: "Update Failed" });
     } else {
@@ -263,7 +303,7 @@ function AccountPageContent() {
 
   useEffect(() => {
     setIsMounted(true);
-    
+
     const fetchAndSetUserData = async (sessionUser: any) => {
       const { data: profile } = await supabase
         .from('profiles')
@@ -279,17 +319,17 @@ function AccountPageContent() {
         email: sessionUser.email || '',
         firstName: fullName.split(' ')[0] || '',
         lastName: fullName.split(' ').slice(1).join(' ') || '',
-        loyaltyPoints: profile?.loyalty_points || 0, 
+        loyaltyPoints: profile?.loyalty_points || 0,
         phone: phoneNumber,
       });
 
       loadAddresses(sessionUser.id);
       loadOrders(sessionUser.id);
 
-      if (!phoneNumber){
+      if (!phoneNumber) {
         setActiveTab('profile');
         setIsEditingProfile(true);
-        showAlert("Welcome to Silky Spruce! Please update your profile with a valid phone number to continue.", 
+        showAlert("Welcome to Silky Spruce! Please update your profile with a valid phone number to continue.",
           { title: "Profile Update Required" });
       }
     };
@@ -300,7 +340,7 @@ function AccountPageContent() {
         await fetchAndSetUserData(session.user);
       }
     };
-    
+
     checkSession();
 
     const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
@@ -336,13 +376,24 @@ function AccountPageContent() {
       street_address: newAddress.streetAddress,
       apartment: newAddress.apartment,
       city: newAddress.city,
+      latitude: newAddress.latitude,
+      longitude: newAddress.longitude,
       is_default: newAddress.isDefault
     }]);
 
     if (!error) {
       loadAddresses(user.id);
       setShowAddressForm(false);
-      setNewAddress({ recipientName: '', phone: '', streetAddress: '', apartment: '', city: '', isDefault: false });
+      setNewAddress({
+        recipientName: '',
+        phone: '',
+        streetAddress: '',
+        apartment: '',
+        city: '',
+        latitude: null,
+        longitude: null,
+        isDefault: false
+      });
     } else {
       await showAlert("Error saving address: " + error.message, { title: "Address Not Saved" });
     }
@@ -364,7 +415,7 @@ function AccountPageContent() {
   const handleBuyAgain = async (order: any) => {
     if (!order.order_items || order.order_items.length === 0) return;
     setReorderLoading(order.id);
-    
+
     try {
       const variantIds = order.order_items.map((item: any) => item.product_id);
 
@@ -385,7 +436,7 @@ function AccountPageContent() {
 
       for (const orderItem of order.order_items) {
         const variant = variants.find(v => v.id === orderItem.product_id);
-        
+
         if (!variant || variant.stock_quantity <= 0) {
           stockNotices.push(`- ${orderItem.product_name} (${orderItem.size}) is out of stock.`);
           continue;
@@ -408,7 +459,7 @@ function AccountPageContent() {
           quantity: quantityToAdd,
           image: variant.image_url || product?.featured_image || ''
         });
-        
+
         itemsAddedCount++;
       }
 
@@ -463,15 +514,15 @@ function AccountPageContent() {
           <form className="auth-form" onSubmit={handleAuthSubmit}>
             {authError && <div className="error-text">{authError}</div>}
             {authMessage && <div className="success-text">{authMessage}</div>}
-            
+
             {authMode === 'signup' && (
               <>
                 <div className="form-group">
                   <label>Full Name</label>
-                  <input 
-                    type="text" 
-                    required 
-                    placeholder="Jane Doe" 
+                  <input
+                    type="text"
+                    required
+                    placeholder="Jane Doe"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     autoComplete="name"
@@ -479,10 +530,10 @@ function AccountPageContent() {
                 </div>
                 <div className="form-group">
                   <label>Phone Number</label>
-                  <input 
-                    type="tel" 
-                    required 
-                    placeholder="+254 700 000 000" 
+                  <input
+                    type="tel"
+                    required
+                    placeholder="+254 700 000 000"
                     value={signUpPhone}
                     onChange={(e) => setSignUpPhone(e.target.value)}
                     autoComplete="tel"
@@ -490,24 +541,24 @@ function AccountPageContent() {
                 </div>
               </>
             )}
-            
+
             <div className="form-group">
               <label>Email Address</label>
-              <input 
-                type="email" 
-                required 
+              <input
+                type="email"
+                required
                 placeholder="your@email.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoComplete="email"
               />
             </div>
-            
+
             <div className="form-group">
               <label>Password</label>
-              <input 
-                type="password" 
-                required 
+              <input
+                type="password"
+                required
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -519,8 +570,8 @@ function AccountPageContent() {
             {authMode === 'login' && (
               <div className="auth-helpers">
                 <label className="remember-me">
-                  <input 
-                    type="checkbox" 
+                  <input
+                    type="checkbox"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
                   />
@@ -528,7 +579,7 @@ function AccountPageContent() {
                 </label>
               </div>
             )}
-            
+
             <button type="submit" className="submit-btn" disabled={isLoading}>
               {isLoading ? 'PROCESSING...' : (authMode === 'login' ? 'SIGN IN' : 'CREATE ACCOUNT')}
             </button>
@@ -552,9 +603,9 @@ function AccountPageContent() {
   // -------------------------
   return (
     <div className="dashboard-container">
-      <Script 
-        src={`https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_KEY}&libraries=places`} 
-        strategy="afterInteractive" 
+      <Script
+        src={`https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_KEY}&libraries=places`}
+        strategy="afterInteractive"
         onLoad={() => setIsGoogleLoaded(true)}
       />
 
@@ -585,7 +636,7 @@ function AccountPageContent() {
         </aside>
 
         <main className="dashboard-main">
-          
+
           {/* PROFILE TAB */}
           {activeTab === 'profile' && (
             <section className="tab-section">
@@ -597,45 +648,45 @@ function AccountPageContent() {
                   </button>
                 )}
               </div>
-              
+
               <form className="profile-form" onSubmit={handleUpdateProfile}>
                 <div className="form-row">
                   <div className="form-group">
                     <label>First Name</label>
-                    <input 
-                      type="text" 
-                      value={editFirstName} 
+                    <input
+                      type="text"
+                      value={editFirstName}
                       onChange={(e) => setEditFirstName(e.target.value)}
-                      disabled={!isEditingProfile} 
-                      className={!isEditingProfile ? "disabled-input" : ""} 
+                      disabled={!isEditingProfile}
+                      className={!isEditingProfile ? "disabled-input" : ""}
                     />
                   </div>
                   <div className="form-group">
                     <label>Last Name</label>
-                    <input 
-                      type="text" 
-                      value={editLastName} 
+                    <input
+                      type="text"
+                      value={editLastName}
                       onChange={(e) => setEditLastName(e.target.value)}
-                      disabled={!isEditingProfile} 
-                      className={!isEditingProfile ? "disabled-input" : ""} 
+                      disabled={!isEditingProfile}
+                      className={!isEditingProfile ? "disabled-input" : ""}
                     />
                   </div>
                 </div>
                 <div className="form-row">
                   <div className="form-group">
                     <label>Email Address <span className="lowercase text-gray-500">(Cannot be changed)</span></label>
-                    <input 
-                      type="email" 
-                      defaultValue={user?.email} 
-                      disabled 
-                      className="disabled-input" 
+                    <input
+                      type="email"
+                      defaultValue={user?.email}
+                      disabled
+                      className="disabled-input"
                     />
                   </div>
                   <div className="form-group">
                     <label>Phone Number</label>
-                    <input 
-                      type="tel" 
-                      placeholder="+254 700 000 000" 
+                    <input
+                      type="tel"
+                      placeholder="+254 700 000 000"
                       value={editPhone}
                       onChange={(e) => setEditPhone(e.target.value)}
                       disabled={!isEditingProfile}
@@ -643,7 +694,7 @@ function AccountPageContent() {
                     />
                   </div>
                 </div>
-                
+
                 {isEditingProfile && (
                   <div className="form-actions">
                     <button type="submit" className="save-btn">SAVE CHANGES</button>
@@ -679,32 +730,38 @@ function AccountPageContent() {
                     <div className="form-row">
                       <div className="form-group">
                         <label>Recipient Name</label>
-                        <input 
-                          type="text" 
-                          required 
+                        <input
+                          type="text"
+                          required
                           value={newAddress.recipientName}
-                          onChange={e => setNewAddress({...newAddress, recipientName: e.target.value})}
+                          onChange={e => setNewAddress({ ...newAddress, recipientName: e.target.value })}
                         />
                       </div>
                       <div className="form-group">
                         <label>Phone Number</label>
-                        <input 
-                          type="tel" 
-                          required 
+                        <input
+                          type="tel"
+                          required
                           value={newAddress.phone}
-                          onChange={e => setNewAddress({...newAddress, phone: e.target.value})}
+                          onChange={e => setNewAddress({ ...newAddress, phone: e.target.value })}
                         />
                       </div>
                     </div>
-                    
+
                     <div className="form-group">
                       <label>Search Location / Street Address</label>
                       <div className="relative">
-                        <input 
+                        <input
                           ref={autoCompleteRef}
-                          type="text" 
+                          type="text"
                           required
-                          defaultValue={newAddress.streetAddress}
+                          value={newAddress.streetAddress}
+                          onChange={e => setNewAddress({
+                            ...newAddress,
+                            streetAddress: e.target.value,
+                            latitude: null,
+                            longitude: null,
+                          })}
                           placeholder="Start typing to search..."
                           className="w-full bg-transparent border border-[#2A2A2A] text-white p-3 pl-12 focus:outline-none focus:border-[#D4AF37]"
                         />
@@ -714,29 +771,29 @@ function AccountPageContent() {
                     <div className="form-row">
                       <div className="form-group">
                         <label>Apartment or Suite (Optional)</label>
-                        <input 
-                          type="text" 
+                        <input
+                          type="text"
                           value={newAddress.apartment}
-                          onChange={e => setNewAddress({...newAddress, apartment: e.target.value})}
+                          onChange={e => setNewAddress({ ...newAddress, apartment: e.target.value })}
                         />
                       </div>
                       <div className="form-group">
                         <label>City</label>
-                        <input 
-                          type="text" 
-                          required 
+                        <input
+                          type="text"
+                          required
                           value={newAddress.city}
-                          onChange={e => setNewAddress({...newAddress, city: e.target.value})}
+                          onChange={e => setNewAddress({ ...newAddress, city: e.target.value })}
                         />
                       </div>
                     </div>
-                    
+
                     <div className="checkbox-group">
-                      <input 
-                        type="checkbox" 
-                        id="isDefault" 
+                      <input
+                        type="checkbox"
+                        id="isDefault"
                         checked={newAddress.isDefault}
-                        onChange={e => setNewAddress({...newAddress, isDefault: e.target.checked})}
+                        onChange={e => setNewAddress({ ...newAddress, isDefault: e.target.checked })}
                       />
                       <label htmlFor="isDefault">Set as default delivery address</label>
                     </div>
@@ -762,7 +819,7 @@ function AccountPageContent() {
                         {address.apartment && <p className="address-line">{address.apartment}</p>}
                         <p className="address-line">{address.city}</p>
                         <p className="address-phone">{address.phone}</p>
-                        
+
                         <div className="address-actions">
                           {!address.isDefault && (
                             <button className="action-link" onClick={() => handleSetDefault(address.id)}>Set as Default</button>
@@ -814,7 +871,7 @@ function AccountPageContent() {
           {activeTab === 'orders' && (
             <section className="tab-section">
               <h2 className="tab-title">Order History</h2>
-              
+
               {orders.length === 0 ? (
                 <div className="empty-state-wrapper">
                   <p className="empty-state-text">You have not placed any orders yet.</p>
@@ -826,7 +883,7 @@ function AccountPageContent() {
                 <div className="order-list">
                   {orders.map((order) => (
                     <div key={order.id} className="order-card">
-                      
+
                       <div className="order-header">
                         <div>
                           <p className="order-id">Order #{order.order_number}</p>
@@ -836,7 +893,7 @@ function AccountPageContent() {
                           {order.status}
                         </span>
                       </div>
-                      
+
                       <div className="order-details">
                         {order.order_items?.map((item: any) => (
                           <p key={item.id}>
@@ -844,10 +901,10 @@ function AccountPageContent() {
                           </p>
                         ))}
                       </div>
-                      
+
                       <div className="order-footer">
                         <p className="order-total">Total: KSh {order.total_amount}</p>
-                        <button 
+                        <button
                           onClick={() => handleBuyAgain(order)}
                           disabled={reorderLoading === order.id}
                           className="reorder-btn disabled:opacity-50"
@@ -855,7 +912,7 @@ function AccountPageContent() {
                           {reorderLoading === order.id ? 'CHECKING STOCK...' : 'BUY AGAIN'}
                         </button>
                       </div>
-                      
+
                     </div>
                   ))}
                 </div>

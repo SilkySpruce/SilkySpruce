@@ -31,13 +31,14 @@ export default function CartPage() {
   const [appliedCoupon, setAppliedCoupon] = useState<ValidatedCoupon | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
   const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
-  
-  // Address, Geocoding & Delivery State
+
+  // Address, Phone, Geocoding & Delivery State
   const [deliveryMethod, setDeliveryMethod] = useState<'saved' | 'new' | 'pickup'>('new');
   const [savedAddress, setSavedAddress] = useState<string | null>(null);
-  const [savedCoords, setSavedCoords] = useState<{lat: number, lng: number} | null>(null);
+  const [savedCoords, setSavedCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [savedCity, setSavedCity] = useState<string>("");
-  
+  const [customerPhone, setCustomerPhone] = useState<string>("");
+
   const [isFetchingAddress, setIsFetchingAddress] = useState(false);
   const [shippingFee, setShippingFee] = useState(300);
   const autoCompleteRef = useRef<HTMLInputElement>(null);
@@ -57,9 +58,22 @@ export default function CartPage() {
   const [isGoogleLoaded, setIsGoogleLoaded] = useState(false);
   const { showAlert } = useAlert();
 
-
   const [isMounted, setIsMounted] = useState(false);
-  
+
+  // Sync customer phone from user profile if available
+  useEffect(() => {
+    if (user?.phone) {
+      setCustomerPhone(user.phone);
+    }
+  }, [user?.phone]);
+
+  // Detect if Google Maps Places script was already loaded by another route (e.g. /account)
+  useEffect(() => {
+    if ((window as any).google?.maps?.places) {
+      setIsGoogleLoaded(true);
+    }
+  }, []);
+
   useEffect(() => {
     setIsMounted(true);
 
@@ -67,24 +81,30 @@ export default function CartPage() {
       if (user?.id) {
         setIsFetchingAddress(true);
         const { data, error } = await supabase
-          .from('user_addresses') 
+          .from('user_addresses')
           .select('*')
           .eq('user_id', user.id)
-          .eq('is_default', true) 
+          .eq('is_default', true)
           .maybeSingle();
-          
+
         if (!error && data) {
+          const streetVal = data.street_address || data.address_line_1 || "";
+          const fullSaved = `${streetVal}, ${data.city}`;
+
           setShippingDetails({
             country: data.country || "Kenya",
             city: data.city || "",
-            street: data.street_address || data.address_line_1 || "", 
-            searchableAddress: data.street_address || data.address_line_1 || "",
+            street: streetVal,
+            searchableAddress: fullSaved,
             apartment: data.apartment || "",
             lat: data.latitude || null,
             lng: data.longitude || null
           });
 
-          const fullSaved = `${data.street_address || data.address_line_1}, ${data.city}`;
+          if (!user.phone && data.phone) {
+            setCustomerPhone(data.phone);
+          }
+
           setSavedAddress(fullSaved);
           setSavedCity(data.city || "");
           setSavedCoords({ lat: data.latitude, lng: data.longitude });
@@ -106,18 +126,25 @@ export default function CartPage() {
 
   useEffect(() => {
     const googleMaps = (window as any).google?.maps;
-    if (!isGoogleLoaded || deliveryMethod !== 'new' || !autoCompleteRef.current || !googleMaps?.places) {
+    if (
+      isFetchingAddress ||
+      !isGoogleLoaded ||
+      deliveryMethod !== 'new' ||
+      !autoCompleteRef.current ||
+      !googleMaps?.places
+    ) {
       return;
     }
 
-    const autocomplete = new googleMaps.places.Autocomplete(autoCompleteRef.current, {
+    const inputEl = autoCompleteRef.current;
+    const autocomplete = new googleMaps.places.Autocomplete(inputEl, {
       componentRestrictions: { country: ["ke", "ug", "tz"] },
       fields: ["formatted_address", "geometry", "name", "address_components"],
     });
 
     const listener = autocomplete.addListener("place_changed", () => {
       const place = autocomplete.getPlace();
-      
+
       if (place.geometry && place.geometry.location) {
         const lat = place.geometry.location.lat();
         const lng = place.geometry.location.lng();
@@ -130,15 +157,32 @@ export default function CartPage() {
             ? `${placeName}, ${formattedAddress}`
             : formattedAddress || placeName;
 
-        const cleanAddress = combinedRaw.replace(/, Kenya$/i, "").replace(/, Uganda$/i, "").trim();
+        let cleanAddress = combinedRaw.replace(/, Kenya$/i, "").replace(/, Uganda$/i, "").trim();
 
-        // Also extract all neighborhood/sublocality names from address_components for tariff matching
-        const componentNames = (place.address_components || [])
+        // Extract neighborhood/sublocality/route components so landmarks retain their zone name
+        const usefulTypes = new Set([
+          "sublocality",
+          "sublocality_level_1",
+          "sublocality_level_2",
+          "neighborhood",
+          "route",
+          "locality",
+        ]);
+        const extraZoneParts = (place.address_components || [])
+          .filter((c: any) => Array.isArray(c.types) && c.types.some((t: string) => usefulTypes.has(t)))
+          .map((c: any) => c.long_name)
+          .filter((name: string) => name && !cleanAddress.toLowerCase().includes(name.toLowerCase()));
+
+        if (extraZoneParts.length > 0) {
+          cleanAddress = `${cleanAddress} (${extraZoneParts.join(", ")})`;
+        }
+
+        const allComponentNames = (place.address_components || [])
           .map((c: any) => c.long_name)
           .filter(Boolean)
           .join(", ");
 
-        const fullSearchableAddress = [cleanAddress, componentNames].filter(Boolean).join(", ");
+        const fullSearchableAddress = [cleanAddress, allComponentNames].filter(Boolean).join(", ");
 
         setShippingDetails(prev => ({
           ...prev,
@@ -156,11 +200,12 @@ export default function CartPage() {
     });
 
     return () => {
-      if (googleMaps) {
+      if (googleMaps?.event) {
         googleMaps.event.removeListener(listener);
+        googleMaps.event.clearInstanceListeners(inputEl);
       }
     };
-  }, [isGoogleLoaded, deliveryMethod]);  
+  }, [isGoogleLoaded, deliveryMethod, isFetchingAddress]);
 
   const subtotal = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
 
@@ -223,7 +268,7 @@ export default function CartPage() {
   const config = {
     reference: `ORD-${new Date().getTime()}`,
     email: user?.email || "",
-    amount: total * 100, 
+    amount: total * 100,
     currency: 'KES',
     publicKey: process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || '',
   };
@@ -242,8 +287,15 @@ export default function CartPage() {
       });
       return false;
     }
+    const digitsOnly = customerPhone.replace(/\D/g, "");
+    if (digitsOnly.length < 9) {
+      showAlert("Please enter a valid phone number so we can contact you regarding your order.", {
+        title: "Phone Number Required",
+      });
+      return false;
+    }
     if (deliveryMethod === 'new' && (!shippingDetails.lat || !shippingDetails.lng)) {
-       showAlert("Please select a valid address from the dropdown suggestions so we can calculate delivery.", {
+      showAlert("Please select a valid address from the dropdown suggestions so we can calculate delivery.", {
         title: "Invalid Address",
       });
       return false;
@@ -259,17 +311,18 @@ export default function CartPage() {
       if (!confirmed) return;
     }
 
+    const cleanPhone = customerPhone.trim();
     const finalAddress = getFinalAddress();
     const checkoutPayload = {
       userId: user?.id,
-      pointsUsed: pointsApplied, 
+      pointsUsed: pointsApplied,
       couponCode: appliedCoupon ? appliedCoupon.code : null,
       isPickup: deliveryMethod === 'pickup',
       customer: {
         firstName: user?.firstName || "Guest",
         lastName: user?.lastName || "User",
         email: user?.email || "guest@silkyspruce.co.ke",
-        phone: user?.phone || "+254700000000",
+        phone: cleanPhone,
         address: finalAddress,
         latitude: deliveryMethod === 'pickup' ? -1.28578 : (deliveryMethod === 'saved' ? savedCoords?.lat : shippingDetails.lat),
         longitude: deliveryMethod === 'pickup' ? 36.82189 : (deliveryMethod === 'saved' ? savedCoords?.lng : shippingDetails.lng),
@@ -297,6 +350,11 @@ export default function CartPage() {
       const result = await processCheckout(checkoutPayload);
 
       if (result.success) {
+        // Save phone to user profile if they didn't have one on file
+        if (user && !user.phone && cleanPhone) {
+          await supabase.auth.updateUser({ data: { phone: cleanPhone } });
+        }
+
         let referralBonus = 0;
         const savedRefCode = getSavedReferralCode();
 
@@ -320,13 +378,14 @@ export default function CartPage() {
             : `Order ${result.orderNumber} placed! You earned ${result.pointsEarned || 0} loyalty points.`,
           { title: "Order Placed" }
         );
-        
+
         if (user) {
-          useUserStore.setState({ 
+          useUserStore.setState({
             user: {
               ...user,
+              phone: user.phone || cleanPhone,
               loyaltyPoints: (user.loyaltyPoints || 0) - pointsApplied + totalEarned,
-            } 
+            }
           });
         }
 
@@ -360,15 +419,15 @@ export default function CartPage() {
 
   return (
     <div className="cart-container">
-      <Script 
-        src={`https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_KEY}&libraries=places`} 
-        strategy="afterInteractive" 
+      <Script
+        src={`https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_KEY}&libraries=places`}
+        strategy="afterInteractive"
         onLoad={() => setIsGoogleLoaded(true)}
       />
 
       <h1 className="cart-title">Your Cart</h1>
       <div className="cart-layout">
-        
+
         <div className="cart-main">
           <div className="cart-items-header">
             <span>Product</span>
@@ -387,7 +446,7 @@ export default function CartPage() {
                     <Link href={`/shop/${item.slug}`} className="item-name">{item.name}</Link>
                     <p className="item-size">Size: {item.size === 'Default Title' ? 'Standard' : item.size}</p>
                     <p className="item-price-mobile">KSh {item.price}</p>
-                    
+
                     <div className="qty-controls mobile-qty">
                       <button onClick={() => updateQuantity(item.id, -1)}><Minus size={14} /></button>
                       <span>{item.quantity}</span>
@@ -429,7 +488,7 @@ export default function CartPage() {
         <aside className="cart-sidebar">
           <div className="summary-card">
             <h2 className="summary-title">Order Summary</h2>
-            
+
             <div className="summary-row">
               <span>Subtotal</span>
               <span>KSh {subtotal}</span>
@@ -508,10 +567,10 @@ export default function CartPage() {
             {user && (user.loyaltyPoints || 0) > 0 && (
               <div className="summary-row loyalty-summary-row">
                 <label className="loyalty-checkbox-label">
-                  <input 
-                    type="checkbox" 
-                    checked={usePoints} 
-                    onChange={(e) => setUsePoints(e.target.checked)} 
+                  <input
+                    type="checkbox"
+                    checked={usePoints}
+                    onChange={(e) => setUsePoints(e.target.checked)}
                     className="loyalty-checkbox-input"
                   />
                   <Gift size={16} /> Use Points ({user.loyaltyPoints})
@@ -519,25 +578,37 @@ export default function CartPage() {
                 {usePoints && <span className="loyalty-discount-text">- KSh {pointsApplied}</span>}
               </div>
             )}
-            
+
             <div className="summary-row delivery-summary-row">
               <span>Delivery</span>
               <span>{shippingFee === 0 ? 'Free' : `KSh ${shippingFee}`}</span>
             </div>
 
             <div className="shipping-section">
-              <h3 className="shipping-section-title">Shipping Address</h3>
+              <h3 className="shipping-section-title">Contact &amp; Delivery</h3>
+
+              <div className="shipping-form-group" style={{ marginBottom: '1.25rem' }}>
+                <label className="shipping-label">Phone Number (Required)</label>
+                <input
+                  type="tel"
+                  required
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  placeholder="e.g. +254 712 345 678"
+                  className="shipping-input"
+                />
+              </div>
 
               {isFetchingAddress ? (
                 <p className="loading-address-text">Loading saved address...</p>
               ) : (
                 <div className="shipping-address-container">
-                  
+
                   {savedAddress && (
                     <label className="shipping-radio-label">
-                      <input 
-                        type="radio" 
-                        name="delivery_method" 
+                      <input
+                        type="radio"
+                        name="delivery_method"
                         checked={deliveryMethod === 'saved'}
                         onChange={() => {
                           setDeliveryMethod('saved');
@@ -558,9 +629,9 @@ export default function CartPage() {
                   )}
 
                   <label className={savedAddress ? "shipping-radio-label-center" : "shipping-radio-label"}>
-                    <input 
-                      type="radio" 
-                      name="delivery_method" 
+                    <input
+                      type="radio"
+                      name="delivery_method"
                       checked={deliveryMethod === 'new'}
                       onChange={() => {
                         setDeliveryMethod('new');
@@ -583,8 +654,8 @@ export default function CartPage() {
                       <div className="shipping-form-row">
                         <div className="shipping-form-group">
                           <label className="shipping-label">Country</label>
-                          <select 
-                            value={shippingDetails.country} 
+                          <select
+                            value={shippingDetails.country}
                             onChange={(e) => setShippingDetails({ ...shippingDetails, country: e.target.value })}
                             className="shipping-input shipping-input-bg"
                           >
@@ -595,18 +666,18 @@ export default function CartPage() {
                         </div>
                         <div className="shipping-form-group">
                           <label className="shipping-label">City</label>
-                          <select 
-                            value={shippingDetails.city} 
+                          <select
+                            value={shippingDetails.city}
                             onChange={(e) => {
                               const newCity = e.target.value;
-                              setShippingDetails({ ...shippingDetails, city: newCity });
+                              setShippingDetails(prev => ({ ...prev, city: newCity }));
                               if (shippingDetails.lat && shippingDetails.lng) {
                                 setShippingFee(calculateShippingFee(shippingDetails.lat, shippingDetails.lng, {
                                   town: newCity,
                                   address: shippingDetails.searchableAddress || shippingDetails.street,
                                 }));
                               }
-                            }} 
+                            }}
                             className="shipping-input shipping-input-bg"
                           >
                             <option value="" disabled>Select City...</option>
@@ -622,10 +693,20 @@ export default function CartPage() {
                         <label className="shipping-label">Search Location / Street Address</label>
                         <div className="search-input-wrapper">
                           <MapPin size={18} className="search-icon" />
-                          <input 
+                          <input
                             ref={autoCompleteRef}
-                            type="text" 
-                            defaultValue={shippingDetails.street}
+                            type="text"
+                            value={shippingDetails.street}
+                            onChange={(e) => {
+                              const typed = e.target.value;
+                              setShippingDetails(prev => ({
+                                ...prev,
+                                street: typed,
+                                searchableAddress: typed,
+                                lat: null,
+                                lng: null,
+                              }));
+                            }}
                             placeholder="Start typing to search..."
                             className="shipping-input shipping-input-search"
                           />
@@ -635,10 +716,10 @@ export default function CartPage() {
 
                       <div className="shipping-form-group">
                         <label className="shipping-label">Apartment (Optional)</label>
-                        <input 
-                          type="text" 
+                        <input
+                          type="text"
                           value={shippingDetails.apartment}
-                          onChange={(e) => setShippingDetails({...shippingDetails, apartment: e.target.value})}
+                          onChange={(e) => setShippingDetails({ ...shippingDetails, apartment: e.target.value })}
                           placeholder="e.g. Apt 4B"
                           className="shipping-input"
                         />
@@ -647,9 +728,9 @@ export default function CartPage() {
                   )}
 
                   <label className="shipping-radio-label">
-                    <input 
-                      type="radio" 
-                      name="delivery_method" 
+                    <input
+                      type="radio"
+                      name="delivery_method"
                       checked={deliveryMethod === 'pickup'}
                       onChange={() => {
                         setDeliveryMethod('pickup');
@@ -673,8 +754,8 @@ export default function CartPage() {
             </div>
 
             {!isAuthenticated ? (
-              <button 
-                className="checkout-btn" 
+              <button
+                className="checkout-btn"
                 onClick={() => {
                   showAlert("Please sign in or create an account to complete your purchase.", { title: "Authentication Required" });
                   router.push('/account');
@@ -682,27 +763,27 @@ export default function CartPage() {
               >
                 SIGN IN TO CHECKOUT
               </button>
-              ) : isFreeOrder ? (
-                <button className="checkout-btn" onClick={() => executeCheckout(false, true)}>
-                  PLACE ORDER
-                </button>
+            ) : isFreeOrder ? (
+              <button className="checkout-btn" onClick={() => executeCheckout(false, true)}>
+                PLACE ORDER
+              </button>
             ) : process.env.NEXT_PUBLIC_SIMULATE_PAYMENTS === 'true' ? (
               <button className="checkout-btn" onClick={() => executeCheckout(true)}>
                 PROCEED TO CHECKOUT (SANDBOX)
               </button>
             ) : (
-              <PaystackButton 
-                config={config} 
-                onSuccess={() => executeCheckout(false)} 
+              <PaystackButton
+                config={config}
+                onSuccess={() => executeCheckout(false)}
                 onClose={() => {
                   showAlert("Payment was cancelled or interrupted. You can retry your payment at any time.", { title: "Payment Cancelled" });
                 }}
-                onValidation={validateCheckout} 
-                className="checkout-btn" 
+                onValidation={validateCheckout}
+                className="checkout-btn"
                 text="PROCEED TO CHECKOUT"
               />
             )}
-            
+
             <p className="checkout-terms">Taxes calculated at checkout.</p>
           </div>
         </aside>
