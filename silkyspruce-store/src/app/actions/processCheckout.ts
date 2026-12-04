@@ -140,7 +140,11 @@ export async function processCheckout(payload: CheckoutPayload) {
       ? 0
       : calculateShippingFee(
           payload.customer.latitude || 0,
-          payload.customer.longitude || 0
+          payload.customer.longitude || 0,
+          {
+            town: payload.customer.city,
+            address: finalAddress,
+          }
         );
 
     // Re-validate Coupon on the server
