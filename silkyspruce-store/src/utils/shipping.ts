@@ -24,6 +24,7 @@ const TARIFF_TOTALS: Record<string, number> = {
 
   // Mombasa Rd corridor
   "South C": 300,
+  "Sheikh Karume Rd": 300,
   "South B": 300,
   "Eagle Plains": 300,
   "Industrial Area": 350,

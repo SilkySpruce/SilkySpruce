@@ -113,7 +113,7 @@ export default function CartPage() {
 
     const autocomplete = new googleMaps.places.Autocomplete(autoCompleteRef.current, {
       componentRestrictions: { country: ["ke", "ug", "tz"] },
-      fields: ["formatted_address", "geometry", "name"],
+      fields: ["formatted_address", "geometry", "name", "address_components"],
     });
 
     const listener = autocomplete.addListener("place_changed", () => {
@@ -122,9 +122,24 @@ export default function CartPage() {
       if (place.geometry && place.geometry.location) {
         const lat = place.geometry.location.lat();
         const lng = place.geometry.location.lng();
-        const formattedAddress = place.formatted_address || place.name;
+        const formattedAddress = place.formatted_address || "";
+        const placeName = place.name || "";
 
-        const cleanAddress = formattedAddress.replace(', Kenya', '').replace(', Uganda', '');
+        // Combine place.name + formatted_address if place.name isn't already in formatted_address
+        const combinedRaw =
+          placeName && !formattedAddress.toLowerCase().includes(placeName.toLowerCase())
+            ? `${placeName}, ${formattedAddress}`
+            : formattedAddress || placeName;
+
+        const cleanAddress = combinedRaw.replace(/, Kenya$/i, "").replace(/, Uganda$/i, "").trim();
+
+        // Also extract all neighborhood/sublocality names from address_components for tariff matching
+        const componentNames = (place.address_components || [])
+          .map((c: any) => c.long_name)
+          .filter(Boolean)
+          .join(", ");
+
+        const fullSearchableAddress = [cleanAddress, componentNames].filter(Boolean).join(", ");
 
         setShippingDetails(prev => ({
           ...prev,
@@ -135,7 +150,7 @@ export default function CartPage() {
 
         setShippingFee(calculateShippingFee(lat, lng, {
           town: shippingDetailsRef.current.city,
-          address: cleanAddress,
+          address: fullSearchableAddress,
         }));
       }
     });
