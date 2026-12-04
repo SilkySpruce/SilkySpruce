@@ -46,6 +46,7 @@ export default function CartPage() {
     country: "Kenya",
     city: "",
     street: "",
+    searchableAddress: "",
     apartment: "",
     lat: null as number | null,
     lng: null as number | null
@@ -77,13 +78,11 @@ export default function CartPage() {
             country: data.country || "Kenya",
             city: data.city || "",
             street: data.street_address || data.address_line_1 || "", 
+            searchableAddress: data.street_address || data.address_line_1 || "",
             apartment: data.apartment || "",
             lat: data.latitude || null,
             lng: data.longitude || null
           });
-          setSavedAddress(`${data.street_address || data.address_line_1}, ${data.city}`);
-          setSavedCoords({ lat: data.latitude, lng: data.longitude });
-          setDeliveryMethod('saved');
 
           const fullSaved = `${data.street_address || data.address_line_1}, ${data.city}`;
           setSavedAddress(fullSaved);
@@ -144,6 +143,7 @@ export default function CartPage() {
         setShippingDetails(prev => ({
           ...prev,
           street: cleanAddress,
+          searchableAddress: fullSearchableAddress,
           lat: lat,
           lng: lng
         }));
@@ -567,7 +567,7 @@ export default function CartPage() {
                         if (shippingDetails.lat && shippingDetails.lng) {
                           setShippingFee(calculateShippingFee(shippingDetails.lat, shippingDetails.lng, {
                             town: shippingDetails.city,
-                            address: shippingDetails.street,
+                            address: shippingDetails.searchableAddress || shippingDetails.street,
                           }));
                         } else {
                           setShippingFee(300);
@@ -585,16 +585,7 @@ export default function CartPage() {
                           <label className="shipping-label">Country</label>
                           <select 
                             value={shippingDetails.country} 
-                            onChange={(e) => {
-                              const newCity = e.target.value;
-                              setShippingDetails({ ...shippingDetails, city: newCity });
-                              if (shippingDetails.lat && shippingDetails.lng) {
-                                setShippingFee(calculateShippingFee(shippingDetails.lat, shippingDetails.lng, {
-                                  town: newCity,
-                                  address: shippingDetails.street,
-                                }));
-                              }
-                            }}
+                            onChange={(e) => setShippingDetails({ ...shippingDetails, country: e.target.value })}
                             className="shipping-input shipping-input-bg"
                           >
                             <option value="Kenya">Kenya</option>
@@ -606,7 +597,16 @@ export default function CartPage() {
                           <label className="shipping-label">City</label>
                           <select 
                             value={shippingDetails.city} 
-                            onChange={(e) => setShippingDetails({...shippingDetails, city: e.target.value})} 
+                            onChange={(e) => {
+                              const newCity = e.target.value;
+                              setShippingDetails({ ...shippingDetails, city: newCity });
+                              if (shippingDetails.lat && shippingDetails.lng) {
+                                setShippingFee(calculateShippingFee(shippingDetails.lat, shippingDetails.lng, {
+                                  town: newCity,
+                                  address: shippingDetails.searchableAddress || shippingDetails.street,
+                                }));
+                              }
+                            }} 
                             className="shipping-input shipping-input-bg"
                           >
                             <option value="" disabled>Select City...</option>
