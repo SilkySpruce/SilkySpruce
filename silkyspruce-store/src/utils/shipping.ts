@@ -3,6 +3,8 @@ const SHOP_LOCATION = {
   lng: 36.82189,
 };
 
+const CBD_RADIUS_KM = 3.5;
+
 /* -------------------------------------------------------------------------- */
 /*  Fixed Tariffs: Nairobi Drop-Off Zones + Fargo Courier Countrywide         */
 /* -------------------------------------------------------------------------- */
@@ -219,20 +221,16 @@ function calculateDistanceBasedFee(customerLat?: number, customerLng?: number) {
   if (!customerLat || !customerLng) return 300; // Default fallback fee if location is missing
   const distanceKm = calculateDistance(SHOP_LOCATION.lat, SHOP_LOCATION.lng, customerLat, customerLng);
 
-  // Nairobi CBD flat rate (within ~3.5 km of shop coordinates)
-  if (distanceKm <= 3.5) {
+  // Nairobi CBD flat rate (within 3.5 km of Tom Mboya St shop coordinates)
+  if (distanceKm <= CBD_RADIUS_KM) {
     return 150;
   }
 
-  // Dynamic Tiered Pricing Structure outside CBD
-  const baseFee = 200; // Base delivery fee up to 3 km
-  const ratePerKm = 50; // KSh 50 for every kilometer beyond 3 km
+  // Dynamic Tiered Pricing Structure outside 3.5 km CBD
+  const baseFee = 200; // Base delivery fee right outside CBD
+  const ratePerKm = 50; // KSh 50 for every kilometer beyond 3.5 km
 
-  if (distanceKm <= 3) {
-    return baseFee;
-  }
-
-  const extraKm = distanceKm - 3;
+  const extraKm = distanceKm - CBD_RADIUS_KM;
   const rawFee = baseFee + extraKm * ratePerKm;
   const totalFee = roundToCleanNumber(rawFee, 10);
 
@@ -261,27 +259,26 @@ export function getShippingQuote(
   customerLng?: number,
   options: ShippingOptions = {}
 ): ShippingQuote {
-  // 1. Check Nairobi CBD radius first so CBD coordinates always get 150 KES
-  if (customerLat && customerLng) {
-    const distanceKm = calculateDistance(SHOP_LOCATION.lat, SHOP_LOCATION.lng, customerLat, customerLng);
-    if (distanceKm <= 3.5) {
-      return { totalFee: 150, source: "distance", town: "Nairobi CBD" };
-    }
-  }
-
-  // 2. Check if the full address string matches a specific Nairobi drop-off zone (e.g. "Kilimani, Nairobi")
+  // 1. Check all fixed Nairobi drop-off zones FIRST (e.g. "South B", "Upper Hill", "Kilimani", "Nairobi CBD")
   const addressZone = findTariffInAddress(options.address);
   if (addressZone) {
     return { totalFee: TARIFF_TOTALS[addressZone], source: "tariff", town: addressZone };
   }
 
-  // 3. Check exact town/city match
+  // 2. Check exact town/city match (e.g. "Nakuru", "Eldoret", "CBD")
   const tariffTown = findTariffTown(options.town);
   if (tariffTown) {
+    // If city is generic "Nairobi" and address didn't match a named zone, check 3.5 km CBD radius
+    if (tariffTown === "Nairobi" && customerLat && customerLng) {
+      const distanceKm = calculateDistance(SHOP_LOCATION.lat, SHOP_LOCATION.lng, customerLat, customerLng);
+      if (distanceKm <= CBD_RADIUS_KM) {
+        return { totalFee: 150, source: "distance", town: "Nairobi CBD" };
+      }
+    }
     return { totalFee: TARIFF_TOTALS[tariffTown], source: "tariff", town: tariffTown };
   }
 
-  // 4. Fallback to cleanly rounded distance-based fee
+  // 3. Fallback to distance-based pricing (150 within 3.5 km CBD, cleanly rounded outside)
   const totalFee = calculateDistanceBasedFee(customerLat, customerLng);
   return { totalFee, source: "distance" };
 }
