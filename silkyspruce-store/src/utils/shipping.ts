@@ -198,9 +198,7 @@ function findTariffInAddress(address?: string | null): string | null {
   return null;
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Distance-based fallback                                                   */
-/* -------------------------------------------------------------------------- */
+// Distance-based fallback
 
 function calculateDistance(lat1: number, lon1: number, lat2: number, lon2: number) {
   const R = 6371; // Radius of the Earth in km
