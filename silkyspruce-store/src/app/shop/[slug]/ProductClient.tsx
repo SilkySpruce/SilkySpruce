@@ -9,6 +9,9 @@ import { useAlert } from '@/components/CustomAlert';
 import ShareButtons from "@/components/ShareButtons";
 import { getDiscountedPrice, StoreSaleConfig } from '@/utils/pricing';
 
+const isNumericShade = (value?: string | null) =>
+  Boolean(value && /^\d+$/.test(value.trim()));
+
 export default function ProductClient({ slug }: { slug: string }) {
   const [product, setProduct] = useState<any>(null);
   const [variations, setVariations] = useState<any[]>([]);
@@ -23,6 +26,7 @@ export default function ProductClient({ slug }: { slug: string }) {
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
 
   const { addItem, items } = useCartStore();
+  const isShadeLockedProduct = product?.slug === 'silky-spruce-lip-gloss';
   const stock = selectedVariation?.stock_quantity ?? 0; // null counts as out of stock
   const inCart = items.find((i) => i.id === selectedVariation?.id)?.quantity ?? 0;
   const available = Math.max(stock - inCart, 0); // what the customer can still add
@@ -73,11 +77,18 @@ export default function ProductClient({ slug }: { slug: string }) {
           }
         }
         
-        // 2. Extract Variant Images Upfront
+        // 2. Extract Variant Images Upfront & Sort Variants
         let variantImages: string[] = [];
         let sortedVariants: any[] = [];
         if (data.product_variants && data.product_variants.length > 0) {
-          sortedVariants = data.product_variants.sort((a: any, b: any) => a.price - b.price);
+          sortedVariants = [...data.product_variants].sort((a: any, b: any) => {
+            if (a.price !== b.price) return a.price - b.price;
+            // Sort numeric shades in ascending numerical order (18, 19, 20, 24...)
+            if (isNumericShade(a.size) && isNumericShade(b.size)) {
+              return Number(a.size) - Number(b.size);
+            }
+            return String(a.size || '').localeCompare(String(b.size || ''));
+          });
           setVariations(sortedVariants);
           // Pull every image_url from the variants so it guarantees they are in the gallery
           variantImages = sortedVariants.map((v: any) => v.image_url).filter(Boolean);
@@ -88,12 +99,14 @@ export default function ProductClient({ slug }: { slug: string }) {
         const uniqueImages = Array.from(new Set(rawImages));
         setAllImages(uniqueImages);
         
-        // 4. Set Default Variation and Pre-select its image
+        // 4. Set Default Variation and Pre-select its image (keep primary locked for lip glosses)
         if (sortedVariants.length > 0) {
           const defaultVar = sortedVariants[0];
           setSelectedVariation(defaultVar);
           
-          if (defaultVar.image_url) {
+          if (data.slug === 'silky-spruce-lip-gloss') {
+            setCurrentImageIndex(0);
+          } else if (defaultVar.image_url) {
             const targetUrl = decodeURI(defaultVar.image_url).trim().toLowerCase();
             const explicitIdx = uniqueImages.findIndex(img => decodeURI(img).trim().toLowerCase() === targetUrl);
             if (explicitIdx !== -1) setCurrentImageIndex(explicitIdx);
@@ -128,6 +141,10 @@ export default function ProductClient({ slug }: { slug: string }) {
       return;
     }
 
+    const displayLabel = isNumericShade(selectedVariation.size)
+      ? `Shade ${selectedVariation.size}`
+      : selectedVariation.size || 'Standard';
+
     addItem({
       id: selectedVariation.id,
       productId: product.id,
@@ -136,12 +153,14 @@ export default function ProductClient({ slug }: { slug: string }) {
       price: finalPrice,
       quantity: quantity,
       size: selectedVariation.size || 'Standard',
-      image: allImages[currentImageIndex] || product.featured_image || '',
+      image: isShadeLockedProduct
+        ? (product.featured_image || allImages[0] || '')
+        : (allImages[currentImageIndex] || product.featured_image || ''),
       stock: selectedVariation.stock_quantity ?? 0,
     });
 
     showAlert(
-      `${quantity}x ${product.name} (${selectedVariation.size || "Standard"}) added to cart!`,
+      `${quantity}x ${product.name} (${displayLabel}) added to cart!`,
       { title: "Added to Cart", buttonLabel: "Continue Shopping" }
     );
   };
@@ -149,6 +168,12 @@ export default function ProductClient({ slug }: { slug: string }) {
   // BULLETPROOF IMAGE SWITCHING
   const handleSizeSelect = (v: any) => {
     setSelectedVariation(v);
+
+    // Keep the temporary shade-mapping primary image fixed for lip glosses
+    if (isShadeLockedProduct) {
+      setCurrentImageIndex(0);
+      return;
+    }
     
     if (v.image_url) {
       // Decode URI to prevent "%20" vs " " mismatches
@@ -189,6 +214,7 @@ export default function ProductClient({ slug }: { slug: string }) {
   const shortDesc = product.short_description || "";
   const longDesc = product.long_description || "";
   const hasLongDesc = longDesc.trim().length > 0;
+  const hasNumericShades = variations.some((v) => isNumericShade(v.size));
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-16 sm:px-6 lg:px-8">
@@ -296,7 +322,9 @@ export default function ProductClient({ slug }: { slug: string }) {
               {variations.length > 1 && (
                 <div className="mb-8">
                   <label className="block text-sm font-medium text-gray-400 mb-3 uppercase tracking-wider">
-                    {variations.some(v => v.size?.toLowerCase().includes('ml') || v.size?.toLowerCase().includes('g')) 
+                    {hasNumericShades
+                      ? `Select Shade Number${selectedVariation?.size ? ` — #${selectedVariation.size}` : ''}`
+                      : variations.some(v => v.size?.toLowerCase().includes('ml') || v.size?.toLowerCase().includes('g')) 
                       ? 'Select Size' 
                       : 'Select Option'}
                   </label>
