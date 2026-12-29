@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from 'react';
+import { useUserStore } from '@/store/userStore';
 import { sendContactEmail } from '@/app/actions/sendEmail';
 
 export default function ContactUsPage() {
+  const { user } = useUserStore();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -12,6 +14,9 @@ export default function ContactUsPage() {
     setIsSubmitting(true);
     setErrorMessage('');
     
+    if (user?.id){
+      formData.append('userId', user.id);
+    }
     // Call the server action directly
     const result = await sendContactEmail(formData);
     
