@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
-import { Search, ShoppingBag, User, X, Home as HomeIcon, Menu } from 'lucide-react';
+import { Search, ShoppingBag, User, X, Home as HomeIcon, Menu, Bell, CheckCheck } from 'lucide-react';
 import { useCartStore } from '@/store/cartStore';
 import { useUserStore } from '@/store/userStore';
 import { supabase } from '@/lib/supabase';
+import { getInquiryForModal } from '@/app/actions/adminNotifications';
 
 const NAV_LINKS = [
   { href: '/', label: 'Home', isHome: true },
@@ -33,10 +34,22 @@ export default function Navbar() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
 
+  // Notification States
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [activeInquiryModal, setActiveInquiryModal] = useState<{
+    loading: boolean;
+    notification: any | null;
+    inquiry: any | null;
+  } | null>(null);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  const unreadCount = notifications.filter((n) => !n.is_read).length;
+
   useEffect(() => {
     setMounted(true);
 
-    if (isMobileMenuOpen) {
+    if (isMobileMenuOpen || activeInquiryModal) {
       document.body.style.overflow = 'hidden';
     } else {
       document.body.style.overflow = 'auto';
@@ -45,7 +58,7 @@ export default function Navbar() {
     return () => {
       document.body.style.overflow = 'auto';
     };
-  }, [isMobileMenuOpen]);
+  }, [isMobileMenuOpen, activeInquiryModal]);
 
   // Debounced Supabase Search
   useEffect(() => {
@@ -67,6 +80,77 @@ export default function Navbar() {
     const debounceTimer = setTimeout(fetchResults, 300);
     return () => clearTimeout(debounceTimer);
   }, [searchQuery]);
+
+  useEffect(() => {
+    if (!mounted || !isAuthenticated || !user?.id) {
+      setNotifications([]);
+      return;
+    }
+
+    const loadNotifications = async () => {
+      const { data } = await supabase
+        .from('notifications')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(15);
+
+      if (data) setNotifications(data);
+    };
+
+    loadNotifications();
+    const interval = setInterval(loadNotifications, 60000);
+    return () => clearInterval(interval);
+  }, [mounted, isAuthenticated, user?.id]);
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setIsNotifOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const markAsRead = async (id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+    await supabase.from('notifications').update({ is_read: true }).eq('id', id);
+  };
+
+  const markAllAsRead = async () => {
+    if (!user?.id || unreadCount === 0) return;
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    await supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('user_id', user.id)
+      .eq('is_read', false);
+  };
+
+  const handleNotificationClick = async (n: any) => {
+    if (!n.is_read) {
+      await markAsRead(n.id);
+    }
+    setIsNotifOpen(false);
+
+    if (n.type === 'inquiry_reply') {
+      setActiveInquiryModal({ loading: true, notification: n, inquiry: null });
+
+      const inquiryId = n.link?.split('inquiry=')[1]?.split('&')[0];
+      if (inquiryId) {
+        const res = await getInquiryForModal(inquiryId);
+        setActiveInquiryModal({
+          loading: false,
+          notification: n,
+          inquiry: res.success ? res.data : null,
+        });
+      } else {
+        setActiveInquiryModal({ loading: false, notification: n, inquiry: null });
+      }
+    }
+  };
 
   const cartItemCount = items.reduce((total, item) => total + item.quantity, 0);
 
@@ -152,7 +236,7 @@ export default function Navbar() {
             )}
           </div>
 
-          {/* Right Icons (Search, Cart, User) */}
+          {/* Right Icons (Search, Notifications, Cart, User) */}
           <div className="flex items-center space-x-5 md:space-x-6">
             <button
               onClick={() => (isSearchOpen ? closeSearch() : setIsSearchOpen(true))}
@@ -163,6 +247,99 @@ export default function Navbar() {
             >
               {isSearchOpen ? <X size={20} strokeWidth={1.5} /> : <Search size={20} strokeWidth={1.5} />}
             </button>
+
+            {mounted && isAuthenticated && (
+              <div className="relative" ref={notifRef}>
+                <button
+                  onClick={() => {
+                    setIsNotifOpen((prev) => !prev);
+                    if (isSearchOpen) closeSearch();
+                  }}
+                  className={`transition-colors relative flex items-center justify-center ${
+                    isNotifOpen ? 'text-[#D4AF37]' : 'text-white hover:text-[#D4AF37]'
+                  }`}
+                  aria-label="Notifications"
+                >
+                  <Bell size={20} strokeWidth={1.5} />
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-1.5 -right-2 bg-[#D4AF37] text-[#111111] text-[10px] font-bold w-[18px] h-[18px] rounded-full flex items-center justify-center">
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {isNotifOpen && (
+                  <div className="absolute right-0 mt-3 w-80 bg-[#141414] border border-[#2A2A2A] shadow-2xl z-50">
+                    <div className="flex items-center justify-between px-4 py-3 border-b border-[#2A2A2A]">
+                      <span className="text-xs font-bold uppercase tracking-widest text-[#D4AF37]">
+                        Alerts
+                      </span>
+                      {unreadCount > 0 && (
+                        <button
+                          onClick={markAllAsRead}
+                          className="text-xs text-gray-400 hover:text-white flex items-center gap-1"
+                        >
+                          <CheckCheck size={14} /> Mark all read
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="max-h-80 overflow-y-auto divide-y divide-[#2A2A2A]">
+                      {notifications.length === 0 ? (
+                        <p className="p-4 text-center text-sm text-gray-500">No alerts yet.</p>
+                      ) : (
+                        notifications.map((n) =>
+                          n.type === 'inquiry_reply' ? (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => handleNotificationClick(n)}
+                              className={`w-full text-left block p-3.5 hover:bg-[#1A1A1A] transition-colors ${
+                                !n.is_read ? 'bg-[#D4AF37]/5 border-l-2 border-[#D4AF37]' : ''
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="text-sm font-semibold text-white">{n.title}</p>
+                                {!n.is_read && (
+                                  <span className="w-2 h-2 rounded-full bg-[#D4AF37] flex-shrink-0 mt-1.5" />
+                                )}
+                              </div>
+                              <p className="text-xs text-gray-400 mt-1 line-clamp-2">{n.message}</p>
+                              <p className="text-[10px] text-[#D4AF37] mt-1.5">
+                                Tap to read full reply · {new Date(n.created_at).toLocaleString()}
+                              </p>
+                            </button>
+                          ) : (
+                            <Link
+                              key={n.id}
+                              href={n.link || '/account'}
+                              onClick={() => {
+                                if (!n.is_read) markAsRead(n.id);
+                                setIsNotifOpen(false);
+                              }}
+                              className={`block p-3.5 hover:bg-[#1A1A1A] transition-colors ${
+                                !n.is_read ? 'bg-[#D4AF37]/5 border-l-2 border-[#D4AF37]' : ''
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="text-sm font-semibold text-white">{n.title}</p>
+                                {!n.is_read && (
+                                  <span className="w-2 h-2 rounded-full bg-[#D4AF37] flex-shrink-0 mt-1.5" />
+                                )}
+                              </div>
+                              <p className="text-xs text-gray-400 mt-1 line-clamp-2">{n.message}</p>
+                              <p className="text-[10px] text-gray-600 mt-1.5">
+                                {new Date(n.created_at).toLocaleString()}
+                              </p>
+                            </Link>
+                          )
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <Link
               href="/cart"
@@ -259,6 +436,98 @@ export default function Navbar() {
           </div>
         )}
       </header>
+
+      {/* INQUIRY REPLY MODAL */}
+      {activeInquiryModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setActiveInquiryModal(null)}
+        >
+          <div
+            className="w-full max-w-lg min-w-0 bg-[#141414] border border-[#2A2A2A] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#2A2A2A]">
+              <div>
+                <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-bold">
+                  Support Response
+                </p>
+                <h3 className="text-base font-semibold text-white mt-0.5">
+                  {activeInquiryModal.inquiry?.subject ||
+                    activeInquiryModal.notification?.title ||
+                    'Inquiry Reply'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveInquiryModal(null)}
+                className="text-gray-400 hover:text-white"
+                aria-label="Close reply modal"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[70vh] overflow-y-auto">
+              {activeInquiryModal.loading ? (
+                <p className="text-sm text-gray-400">Loading conversation...</p>
+              ) : (
+                <>
+                  <div className="bg-[#1A1A1A] border-l-2 border-[#D4AF37] p-4">
+                    <p className="text-xs uppercase tracking-wider text-[#D4AF37] font-semibold mb-1.5">
+                      Silky Spruce Reply
+                    </p>
+                    <p
+                      className="text-sm text-white whitespace-pre-wrap leading-relaxed"
+                      style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                    >
+                      {activeInquiryModal.inquiry?.admin_reply ??
+                        activeInquiryModal.notification?.message}
+                    </p>
+                    {(activeInquiryModal.inquiry?.replied_at ||
+                      activeInquiryModal.notification?.created_at) && (
+                      <p className="text-[11px] text-gray-500 mt-2">
+                        {new Date(
+                          activeInquiryModal.inquiry?.replied_at ||
+                            activeInquiryModal.notification?.created_at
+                        ).toLocaleString()}
+                      </p>
+                    )}
+                  </div>
+
+                  {activeInquiryModal.inquiry?.message && (
+                    <div className="bg-[#111111] border border-[#2A2A2A] p-4">
+                      <p className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">
+                        Your Original Message
+                      </p>
+                      <p className="text-sm text-gray-300 whitespace-pre-line leading-relaxed">
+                        {activeInquiryModal.inquiry.message}
+                      </p>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between px-5 py-3.5 border-t border-[#2A2A2A] bg-[#111111]">
+              <Link
+                href="/contact-us"
+                onClick={() => setActiveInquiryModal(null)}
+                className="text-xs font-semibold text-[#D4AF37] hover:underline"
+              >
+                Send another message
+              </Link>
+              <button
+                type="button"
+                onClick={() => setActiveInquiryModal(null)}
+                className="px-4 py-1.5 text-xs font-bold uppercase tracking-wider bg-[#D4AF37] text-[#111111] hover:bg-[#e5c158]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MOBILE FULL-SCREEN MENU */}
       {isMobileMenuOpen && (
